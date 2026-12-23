@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static server for Parolelm.
+"""Static server for Parlelm.
 
 Serves ./static with the single-page-app fallback the URL scheme needs:
 paths without an extension (deep links like /2026-12-22) resolve to

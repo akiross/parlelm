@@ -157,6 +157,11 @@ update msg model =
             OpenResults ->
                 ( { model | modal = Results }, Cmd.none )
 
+            Share ->
+                -- Allowed while the results sheet is open: its Condividi
+                -- button is the main share path on phones.
+                ( { model | notice = Nothing }, share (shareText model) )
+
             ViewportResized width height ->
                 ( { model | viewport = Viewport width height }, Cmd.none )
 
@@ -629,7 +634,7 @@ shareText model =
                 "✗"
 
         head =
-            "Parolelm N. "
+            "Parlelm N. "
                 ++ String.fromInt (daysSinceStart model.timestamp)
                 ++ (if model.dayOffset < 0 then
                         " (" ++ toUtcDate model.timestamp ++ ", pratica)"
@@ -854,7 +859,7 @@ metrics vp =
 
 view : Model -> Browser.Document Msg
 view model =
-    { title = "Parolelm"
+    { title = "Parlelm"
     , body =
         [ layoutWith { options = [] }
             [ width fill, height fill, bgDarkGray ]
@@ -988,7 +993,7 @@ viewLogo showWord =
             ]
          ]
             ++ (if showWord then
-                    [ text "PAROLELM" ]
+                    [ text "PARLELM" ]
 
                 else
                     []
@@ -1389,6 +1394,16 @@ resultsContent model =
                 , el [ centerY, Font.size 13, Font.color colorGray ]
                     (text (if today then nextWordText model.clock else ""))
                 ]
+
+        -- The share status (copiato/errore) arrives while the sheet covers
+        -- the notice band, so show it here as well.
+        shareNote =
+            case model.notice of
+                Just n ->
+                    el [ width fill, Font.size 13, Font.color colorGray ] (text n)
+
+                Nothing ->
+                    Element.none
     in
     [ modalTitle (if today then "Risultati" else "Pratica")
     , practiceNote
@@ -1396,6 +1411,7 @@ resultsContent model =
     , statsBlock
     , distribution
     , shareRow
+    , shareNote
     ]
 
 

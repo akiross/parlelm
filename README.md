@@ -22,7 +22,7 @@ goal is to have in production version that can replace this (with changes in the
   clipboard on desktop, e.g.:
 
   ```
-  Parolelm N. 1814 (2026-12-22, pratica) 1/6
+  Parlelm N. 1814 (2026-12-22, pratica) 1/6
 
   🟦🟦🟦🟦🟦
   ```

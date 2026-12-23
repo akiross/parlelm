@@ -8,7 +8,7 @@
     />
     <meta name="theme-color" content="#333333" />
     <meta http-equiv="X-UA-Compatible" content="ie=edge" />
-    <title>Parolelm</title>
+    <title>Parlelm</title>
     <link
       rel="icon"
       href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%23003366'/><text x='50' y='66' font-size='52' text-anchor='middle' fill='%23eeeeee' font-family='sans-serif'>P</text></svg>"
@@ -129,8 +129,14 @@
       });
       // Stats persistence: replay the saved blob once at boot, then keep
       // localStorage in sync with every `saveState` the app emits.
-      var STORE_KEY = "parolelm-v1";
+      var STORE_KEY = "parlelm-v1";
       try {
+        // one-time move from the misspelled key the first builds used
+        var legacy = window.localStorage.getItem("parolelm-v1");
+        if (legacy && !window.localStorage.getItem(STORE_KEY)) {
+          window.localStorage.setItem(STORE_KEY, legacy);
+          window.localStorage.removeItem("parolelm-v1");
+        }
         var saved = window.localStorage.getItem(STORE_KEY);
         if (saved) app.ports.loadState.send(saved);
       } catch (e) {}
