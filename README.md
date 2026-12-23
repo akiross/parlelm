@@ -89,7 +89,8 @@ so pushes there fast-forward):
 - `deploy` → <https://github.com/akiross/parlelm>: pushing `main` there
   triggers [`.github/workflows/elm-to-gh-pages.yml`](.github/workflows/elm-to-gh-pages.yml),
   which builds `static/main.js` with Elm 0.19.1 and publishes `static/` to
-  GitHub Pages at <https://akiross.github.io/parlelm/>
+  GitHub Pages. The canonical URL is the custom domain
+  <https://uordel.it/> (`akiross.github.io/parlelm/` 301-redirects there)
 
 ```sh
 git push origin main    # day-to-day work
