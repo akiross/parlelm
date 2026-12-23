@@ -1,4 +1,6 @@
 # Made by Isaac Van Doren. Source at https://github.com/isaacvando/elm-to-gh-pages.
+# Action versions are ours, not the template's: v3 of the artifact actions was
+# sunset by GitHub (runs failed automatically), so all majors are bumped.
 name: Deploy an Elm app to GitHub Pages
 
 on:
@@ -29,23 +31,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
 
       - name: Build Elm artifact
-        uses: jorelali/setup-elm@v5
+        uses: jorelali/setup-elm@v6
         with:
           elm-version: 0.19.1
 
       - run: elm make src/Main.elm --optimize --output=static/main.js
 
       - name: Setup Pages
-        uses: actions/configure-pages@v3
+        uses: actions/configure-pages@v6
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v1
+        uses: actions/upload-pages-artifact@v5
         with:
           path: 'static'
 
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v2
+        uses: actions/deploy-pages@v5
