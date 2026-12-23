@@ -5,10 +5,33 @@ that might be inspired to something mentioned in this [article](https://www.404m
 
 goal is to have in production version that can replace this (with changes in the UI, e.g. color changes) https://github.com/pietroppeter/wordle-it
 
-we still have to complete the MVP, these are some
-ideas for additional features
-- play a past game
-- history of all your past games
+## Features
+
+- the word of the day changes at midnight UTC, from a curated list of Italian
+  five-letter words; the day counter ("N. 1815") starts at inizio (2022-01-03)
+- responsive layout: the board and the keyboard are sized from the viewport,
+  from 320px phones to desktop; touch-first (on-screen keyboard, no zoom,
+  no overscroll)
+- **rules**: the `?` button opens a "Come si gioca" modal (Esc or tapping the
+  dark area closes it)
+- **practice mode**: the ◀ ▶ buttons replay the word of a past day; each day
+  has a URL (`/YYYY-MM-DD`, e.g. `/2026-12-22`) so past matches can be shared
+  as links and browser back/forward works
+- **result sharing**: after a win or a loss, *Condividi* opens the Web Share
+  sheet on phones (`navigator.share`) or copies the emoji grid to the
+  clipboard on desktop, e.g.:
+
+  ```
+  Parolelm N. 1814 (2026-12-22, pratica) 1/6
+
+  🟦🟦🟦🟦🟦
+  ```
+
+- invalid guesses get a notice ("«QQQQQ» non è nel vocabolario!") and keep
+  your letters; input is locked once the game ends; a loss reveals the word
+
+future ideas
+- history of all your past games (localStorage)
 - share a custom game
 
 Started at [![Open Source Saturday](https://img.shields.io/badge/%E2%9D%A4%EF%B8%8F-open%20source%20saturday-F64060.svg)](https://www.meetup.com/it-IT/Open-Source-Saturday-Milano/)
@@ -26,10 +49,11 @@ nix develop          # provides elm, elm-format, elm-test
 elm make src/Main.elm --optimize --output=static/main.js
 ```
 
-Then serve the `static` folder, e.g.:
+Then serve the `static` folder with the SPA fallback that the `/YYYY-MM-DD`
+links need:
 
 ```sh
-(cd static && python3 -m http.server 4242 --bind 127.0.0.1)
+python3 tools/serve.py 4242    # binds 127.0.0.1:4242
 ```
 
 On tallon4 the site runs as the `parlelm` systemd **user** unit and is

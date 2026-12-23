@@ -36,7 +36,7 @@ jobs:
         with:
           elm-version: 0.19.1
 
-      - run: elm make src/Main.elm --output=static/main.js
+      - run: elm make src/Main.elm --optimize --output=static/main.js
 
       - name: Setup Pages
         uses: actions/configure-pages@v3

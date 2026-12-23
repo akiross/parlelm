@@ -1,4 +1,4 @@
-module Main exposing (main)
+port module Main exposing (main)
 
 import Browser
 import Browser.Events
@@ -11,9 +11,18 @@ import Element.Font as Font
 import Json.Decode as Decode
 import Task
 import Time exposing (Month(..))
-import Url
+import Url exposing (Url)
 import Validate exposing (daysSinceStart, getSecretWord, isParola)
 import Word exposing (MatchedChar(..), rematch)
+
+
+{-| Out: the text to share (emoji grid + header). In: the outcome reported by
+static/index.html, which runs `navigator.share` with a clipboard fallback.
+-}
+port share : String -> Cmd msg
+
+
+port shared : (String -> msg) -> Sub msg
 
 
 main =
@@ -22,7 +31,7 @@ main =
         , update = update
         , view = view
         , subscriptions = subscriptions
-        , onUrlChange = \_ -> NoOp
+        , onUrlChange = UrlChanged
         , onUrlRequest = \_ -> NoOp
         }
 
@@ -39,23 +48,33 @@ type alias Model =
     { guesses : List (List MatchedChar)
     , current : List Char
     , solution : List Char
+    , now : Time.Posix
     , timestamp : Time.Posix
+    , dayOffset : Int
+    , deepLink : Maybe Int
     , viewport : Viewport
-    , notice : String
+    , notice : Maybe String
+    , rulesOpen : Bool
+    , key : Nav.Key
     }
 
 
--- The viewport is injected as init flags by static/index.html (the canonical
--- elm-ui way to get the window size); later changes arrive via onResize.
-init : Viewport -> Url.Url -> Nav.Key -> ( Model, Cmd Msg )
-init viewport _ _ =
+init : Viewport -> Url -> Nav.Key -> ( Model, Cmd Msg )
+init viewport url key =
     ( { guesses = []
       , current = []
       , solution = [ 'A', 'M', 'I', 'C', 'Y' ]
-      , timestamp = Time.millisToPosix 0
+      , now = Time.millisToPosix 0
+      , timestamp = dayPosix 0
+      , dayOffset = 0
+      , deepLink = daysFromPath url.path
       , viewport = viewport
-      , notice = ""
+      , notice = Nothing
+      , rulesOpen = False
+      , key = key
       }
+      -- The deep-linked day can only be resolved once the clock arrives,
+      -- since the day number of the path is relative to today.
     , Task.perform QueryTime Time.now
     )
 
@@ -66,69 +85,130 @@ type Msg
     | Confirm
     | QueryTime Time.Posix
     | ViewportResized Int Int
+    | UrlChanged Url
+    | DayShift Int
+    | OpenRules
+    | CloseRules
+    | Share
+    | Shared String
     | NoOp
-
-
-
---- UPDATE
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
-    let
-        currentGuess =
-            String.fromList model.current
+    -- While the rules modal is open the game is frozen: only the modal
+    -- itself and infrastructure messages are handled.
+    if model.rulesOpen then
+        case msg of
+            CloseRules ->
+                ( { model | rulesOpen = False }, Cmd.none )
 
-        currentGuessLen =
-            List.length model.current
-    in
-    ( case msg of
-        KeyPressed c ->
-            -- Add to the current guess as long as the game is running and the
-            -- guess is shorter than 5, then just ignore letters
-            if isGameEnded model || currentGuessLen >= 5 then
-                model
+            ViewportResized width height ->
+                ( { model | viewport = Viewport width height }, Cmd.none )
 
-            else
-                { model | current = model.current ++ [ Char.toUpper c ], notice = "" }
+            QueryTime t ->
+                ( updateTime t model, Cmd.none )
 
-        Confirm ->
-            -- Confirmation can happen only while the game runs and the guess
-            -- has length 5. Bad guesses get a notice instead of being silently
-            -- dropped.
-            if isGameEnded model then
-                model
+            _ ->
+                ( model, Cmd.none )
 
-            else if currentGuessLen < 5 then
-                { model | notice = "Servono 5 lettere!" }
+    else
+        case msg of
+            KeyPressed c ->
+                -- Add to the current guess as long as the game is running and
+                -- the guess is shorter than 5, then just ignore letters
+                if isGameEnded model || List.length model.current >= 5 then
+                    ( model, Cmd.none )
 
-            else if not (isParola currentGuess) then
-                { model | notice = "«" ++ currentGuess ++ "» non è nel vocabolario!" }
+                else
+                    ( { model | current = model.current ++ [ Char.toUpper c ], notice = Nothing }, Cmd.none )
 
-            else
-                confirmGuess model
+            Confirm ->
+                -- Confirmation can happen only while the game runs and the
+                -- guess has length 5. Bad guesses get a notice instead of
+                -- being silently dropped.
+                if isGameEnded model then
+                    ( model, Cmd.none )
 
-        Backspace ->
-            -- Remove last character from current, as long as the game runs
-            if isGameEnded model then
-                model
+                else if List.length model.current < 5 then
+                    ( { model | notice = Just "Servono 5 lettere!" }, Cmd.none )
 
-            else
-                { model | current = List.take (currentGuessLen - 1) model.current, notice = "" }
+                else if not (isParola (String.fromList model.current)) then
+                    ( { model | notice = Just ("«" ++ String.fromList model.current ++ "» non è nel vocabolario!") }, Cmd.none )
 
-        QueryTime t ->
-            { model
-                | timestamp = t
-                , solution = String.toList (getSecretWord t)
-            }
+                else
+                    ( confirmGuess model, Cmd.none )
 
-        ViewportResized width height ->
-            { model | viewport = Viewport width height }
+            Backspace ->
+                -- Remove last character from current, as long as the game runs
+                if isGameEnded model then
+                    ( model, Cmd.none )
 
-        NoOp ->
-            model
-    , Cmd.none
-    )
+                else
+                    ( { model | current = List.take (List.length model.current - 1) model.current, notice = Nothing }, Cmd.none )
+
+            QueryTime t ->
+                ( updateTime t model, Cmd.none )
+
+            ViewportResized width height ->
+                ( { model | viewport = Viewport width height }, Cmd.none )
+
+            UrlChanged url ->
+                -- Fires on back/forward: keep the day in sync with the URL.
+                case offsetFromPath url.path (daysSinceStart model.now) of
+                    Just offset ->
+                        if offset == model.dayOffset then
+                            ( model, Cmd.none )
+
+                        else
+                            ( shiftTo offset model |> (\mm -> { mm | deepLink = Nothing }), Cmd.none )
+
+                    Nothing ->
+                        ( model, Cmd.none )
+
+            DayShift delta ->
+                let
+                    currentDays =
+                        max 0 (daysSinceStart model.now)
+
+                    newOffset =
+                        clampInt (negate currentDays) 0 (model.dayOffset + delta)
+                in
+                if newOffset == model.dayOffset then
+                    ( model, Cmd.none )
+
+                else
+                    ( shiftTo newOffset model |> (\mm -> { mm | deepLink = Nothing })
+                    , Nav.pushUrl model.key (pathForOffset newOffset model.now)
+                    )
+
+            OpenRules ->
+                ( { model | rulesOpen = True }, Cmd.none )
+
+            CloseRules ->
+                ( { model | rulesOpen = False }, Cmd.none )
+
+            Share ->
+                if not (isGameEnded model) then
+                    ( model, Cmd.none )
+
+                else
+                    ( { model | notice = Nothing }, share (shareText model) )
+
+            Shared status ->
+                case status of
+                    "copiato" ->
+                        ( { model | notice = Just "Risultato copiato negli appunti ✓" }, Cmd.none )
+
+                    "errore" ->
+                        ( { model | notice = Just "Condivisione non riuscita 😕" }, Cmd.none )
+
+                    _ ->
+                        -- "condiviso" or "annullato": nothing to report
+                        ( { model | notice = Nothing }, Cmd.none )
+
+            NoOp ->
+                ( model, Cmd.none )
 
 
 confirmGuess : Model -> Model
@@ -137,7 +217,208 @@ confirmGuess model =
         matched =
             rematch model.current model.solution
     in
-    { model | current = [], guesses = model.guesses ++ [ matched ], notice = "" }
+    { model | current = [], guesses = model.guesses ++ [ matched ], notice = Nothing }
+
+
+{-| The day counter and the secret word depend on `now`, so every time the
+clock arrives recompute them, consuming a deep link if one is pending and
+keeping `dayOffset` inside the valid range `[-currentDays, 0]`.
+-}
+updateTime : Time.Posix -> Model -> Model
+updateTime t model =
+    let
+        currentDays =
+            max 0 (daysSinceStart t)
+
+        offset =
+            case model.deepLink of
+                Just days ->
+                    clampInt (negate currentDays) 0 (days - currentDays)
+
+                Nothing ->
+                    clampInt (negate currentDays) 0 model.dayOffset
+
+        stamp =
+            dayPosix (currentDays + offset)
+    in
+    { model
+        | now = t
+        , dayOffset = offset
+        , deepLink = Nothing
+        , timestamp = stamp
+        , solution = String.toList (getSecretWord stamp)
+    }
+
+
+{-| Switch to another day (practice mode): reset the game and recompute the
+secret word for that day.
+-}
+shiftTo : Int -> Model -> Model
+shiftTo offset model =
+    let
+        stamp =
+            dayPosix (max 0 (daysSinceStart model.now) + offset)
+    in
+    { model
+        | dayOffset = offset
+        , timestamp = stamp
+        , solution = String.toList (getSecretWord stamp)
+        , guesses = []
+        , current = []
+        , notice = Nothing
+    }
+
+
+
+--- DATES
+-- Days are counted since the start of the game (inizio, 2022-01-03);
+-- `dayPosix` maps such a day index back to a timestamp at UTC noon, so
+-- calendar conversions never sit on a day boundary.
+
+
+dayPosix : Int -> Time.Posix
+dayPosix days =
+    Time.millisToPosix ((epochDayStart + days) * 86400000 + 43200000)
+
+
+{-| Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm).
+Valid for years >= 0 with these (non-negative) integer divisions.
+-}
+civilDays : Int -> Int -> Int -> Int
+civilDays y m d =
+    let
+        yy =
+            if m <= 2 then
+                y - 1
+
+            else
+                y
+
+        era =
+            (if yy >= 0 then yy else yy - 399) // 400
+
+        yoe =
+            yy - era * 400
+
+        doy =
+            (153 * (m + (if m > 2 then -3 else 9)) + 2) // 5 + d - 1
+
+        doe =
+            yoe * 365 + yoe // 4 - yoe // 100 + doy
+    in
+    era * 146097 + doe - 719468
+
+
+epochDayStart : Int
+epochDayStart =
+    civilDays 2022 1 3
+
+
+{-| Parse "/YYYY-MM-DD" into days since inizio, without needing the clock;
+used at init. The root path yields Nothing (today, no deep link); invalid
+paths as well.
+-}
+daysFromPath : String -> Maybe Int
+daysFromPath path =
+    case String.split "/" path |> List.filter (\s -> s /= "") of
+        [ segment ] ->
+            case String.split "-" segment of
+                [ a, b, c ] ->
+                    case List.filterMap String.toInt [ a, b, c ] of
+                        [ y, mo, d ] ->
+                            if 2000 <= y && y <= 2100 && 1 <= mo && mo <= 12 && 1 <= d && d <= 31 then
+                                Just (max 0 (civilDays y mo d - epochDayStart))
+
+                            else
+                                Nothing
+
+                        _ ->
+                            Nothing
+
+                _ ->
+                    Nothing
+
+        _ ->
+            Nothing
+
+
+{-| Like daysFromPath but relative to today's day number, yielding a
+`dayOffset` in `[-currentDays, 0]`.
+-}
+offsetFromPath : String -> Int -> Maybe Int
+offsetFromPath path currentDays =
+    case String.split "/" path |> List.filter (\s -> s /= "") of
+        [] ->
+            Just 0
+
+        _ ->
+            daysFromPath path
+                |> Maybe.andThen
+                    (\days ->
+                        if days <= max 0 currentDays then
+                            Just (days - max 0 currentDays)
+
+                        else
+                            Nothing
+                    )
+
+
+pathForOffset : Int -> Time.Posix -> String
+pathForOffset offset now =
+    if offset == 0 then
+        "/"
+
+    else
+        "/" ++ toUtcDate (dayPosix (max 0 (daysSinceStart now) + offset))
+
+
+
+--- RESULT SHARING
+
+
+shareText : Model -> String
+shareText model =
+    let
+        outcome =
+            if isGameWon model then
+                String.fromInt (List.length model.guesses) ++ "/6"
+
+            else
+                "✗"
+
+        head =
+            "Parolelm N. "
+                ++ String.fromInt (daysSinceStart model.timestamp)
+                ++ (if model.dayOffset < 0 then
+                        " (" ++ toUtcDate model.timestamp ++ ", pratica)"
+
+                    else
+                        "")
+                ++ " "
+                ++ outcome
+
+        grid =
+            model.guesses
+                |> List.map (List.map emojiFor >> String.concat)
+                |> String.join "\n"
+    in
+    head ++ "\n\n" ++ grid
+
+
+emojiFor : MatchedChar -> String
+emojiFor m =
+    case m of
+        Exact _ ->
+            "🟦"
+
+        Present _ ->
+            "🟪"
+
+        Missing _ ->
+            "⬛"
+
+        Unknown _ ->
+            "⬜"
 
 
 
@@ -149,18 +430,19 @@ subscriptions _ =
     -- Let's decode the `key` field as a string, then try to decode
     -- the string and see if it is a valid character: if the character is invalid,
     -- the decoding should fail and no message shall be send: only Enter,
-    -- Backspace and letters are valid.
+    -- Backspace, Escape and letters are valid.
     -- onResize keeps the layout in sync with mobile browsers that shrink the
     -- viewport when the URL bar shows or hides.
     Sub.batch
         [ Browser.Events.onKeyDown (Decode.andThen decodeKey (Decode.field "key" Decode.string))
         , Browser.Events.onResize ViewportResized
+        , shared Shared
         ]
 
 
 
--- Take a string and returns a decoder: it will succeed for Enter, Backpace and
--- ASCII alphas, but fail for anything else
+-- Take a string and returns a decoder: it will succeed for Enter, Backspace,
+-- Escape and ASCII alphas, but fail for anything else
 
 
 decodeKey : String -> Decode.Decoder Msg
@@ -171,6 +453,9 @@ decodeKey str =
 
         "Backspace" ->
             Decode.succeed Backspace
+
+        "Escape" ->
+            Decode.succeed CloseRules
 
         _ ->
             case String.uncons str of
@@ -228,6 +513,7 @@ type alias Metrics =
     , tileFont : Int
     , headerH : Int
     , headerFont : Int
+    , subH : Int
     , noticeH : Int
     , noticeFont : Int
     , keyW : Int
@@ -281,15 +567,18 @@ metrics vp =
             3 * keyH + 2 * keyGap + 2 * pad
 
         headerH =
-            clampInt 20 28 (vp.height // 25)
+            clampInt 26 32 (vp.height // 23)
+
+        subH =
+            16
 
         noticeH =
-            clampInt 26 44 (vp.height // 16)
+            clampInt 32 48 (vp.height // 15)
 
         -- Whatever is left of the viewport height goes to the board, which
         -- must host 6 rows of square tiles
         boardAvailH =
-            vp.height - headerH - noticeH - keyboardH - 2 * pad
+            vp.height - headerH - subH - noticeH - keyboardH - 2 * pad
 
         tileFromH =
             (boardAvailH - 5 * tileGap) // 6
@@ -305,7 +594,8 @@ metrics vp =
     , tileGap = tileGap
     , tileFont = clampInt 12 40 (tile * 5 // 9)
     , headerH = headerH
-    , headerFont = clampInt 11 16 (headerH * 3 // 5)
+    , headerFont = clampInt 12 17 (headerH * 3 // 5)
+    , subH = subH
     , noticeH = noticeH
     , noticeFont = clampInt 14 22 (noticeH * 3 // 5)
     , keyW = keyW
@@ -327,7 +617,7 @@ view model =
     , body =
         [ layoutWith { options = [] }
             [ width fill, height fill, bgDarkGray ]
-            (viewApp model)
+            (el [ width fill, height fill, inFront (viewModal model) ] (viewApp model))
         ]
     }
 
@@ -340,10 +630,15 @@ viewApp model =
     in
     column [ width fill, height fill ]
         [ viewHeader model m
+        , viewDateLine model m
         , viewGridArea model m
         , viewNoticeArea model m
         , viewKeyboardArea model m
         ]
+
+
+
+--- HEADER
 
 
 viewHeader : Model -> Metrics -> Element Msg
@@ -354,22 +649,82 @@ viewHeader model m =
         , bgDarkGray
         , Font.color colorWhite
         , Font.size m.headerFont
+        , Font.bold
+        , paddingXY m.pad 0
         ]
         [ el [ width (fillPortion 1) ]
-            (text ("N. " ++ String.fromInt (daysSinceStart model.timestamp)))
-        , el [ width (fillPortion 1) ] (el [ centerX ] (text (toUtcDate model.timestamp)))
-        , el [ width (fillPortion 1) ] (el [ alignRight ] (text (toUtcTime model.timestamp)))
+            (row [ spacing 5 ]
+                [ viewDayButton model "◀" -1
+                , viewDayButton model "▶" 1
+                ]
+            )
+        , el [ width (fillPortion 1) ] (el [ centerX ] (text "PAROLELM"))
+        , el [ width (fillPortion 1) ]
+            (el [ alignRight, Border.color colorDim, Border.width 1, Border.rounded 5, paddingXY 10 1, Ev.onClick OpenRules ]
+                (text "?")
+            )
         ]
 
 
-toUtcTime : Time.Posix -> String
-toUtcTime time =
-    String.fromInt (Time.toHour Time.utc time)
-        ++ ":"
-        ++ pad2 (Time.toMinute Time.utc time)
-        ++ ":"
-        ++ pad2 (Time.toSecond Time.utc time)
-        ++ " (UTC)"
+viewDayButton : Model -> String -> Int -> Element Msg
+viewDayButton model label delta =
+    let
+        currentDays =
+            max 0 (daysSinceStart model.now)
+
+        enabled =
+            if delta > 0 then
+                model.dayOffset < 0
+
+            else
+                model.dayOffset > negate currentDays
+
+        color =
+            if enabled then
+                colorWhite
+
+            else
+                colorDim
+    in
+    el
+        [ Border.color colorDim
+        , Border.width 1
+        , Border.rounded 5
+        , paddingXY 8 1
+        , Font.color color
+        , if enabled then
+            Ev.onClick (DayShift delta)
+
+          else
+            Border.color colorDim
+        ]
+        (text label)
+
+
+viewDateLine : Model -> Metrics -> Element Msg
+viewDateLine model m =
+    let
+        base =
+            "N. "
+                ++ String.fromInt (daysSinceStart model.timestamp)
+                ++ " · "
+                ++ toUtcDate model.timestamp
+
+        full =
+            if model.dayOffset < 0 then
+                base ++ " · pratica (UTC)"
+
+            else
+                base ++ " (UTC)"
+    in
+    el
+        [ width fill
+        , height (px m.subH)
+        , bgDarkGray
+        , Font.color colorGray
+        , Font.size 12
+        ]
+        (el [ centerX ] (text full))
 
 
 toUtcDate : Time.Posix -> String
@@ -431,19 +786,26 @@ toMonthNumber month =
 
 
 
---- NOTICE BAND (end-game message or bad-guess notice)
+--- NOTICE BAND (feedback, end-game message, share button)
 
 
 viewNoticeArea : Model -> Metrics -> Element Msg
 viewNoticeArea model m =
     let
         txt =
-            noticeText model
+            bandText model
 
         -- Shrink the font for long sentences so the message still fits on
         -- one line on a narrow phone; wrapping is the fallback.
+        shareReserve =
+            if isGameEnded model then
+                110
+
+            else
+                0
+
         availW =
-            model.viewport.width - 2 * m.pad
+            model.viewport.width - 2 * m.pad - shareReserve
 
         fitFont =
             (availW * 100) // (62 * max 1 (String.length txt))
@@ -456,31 +818,147 @@ viewNoticeArea model m =
         , height (px m.noticeH)
         , bgDarkGray
         ]
-        (el
-            [ width fill
-            , centerX
-            , centerY
-            , paddingXY m.pad 0
-            , Font.center
-            , Font.color colorWhite
-            , Font.size size
-            , Font.bold
-            ]
-            (text txt)
+        (el [ centerX, centerY ]
+            (row [ spacing 10 ]
+                [ el
+                    [ centerY
+                    , Font.center
+                    , Font.color colorWhite
+                    , Font.size size
+                    , Font.bold
+                    ]
+                    (text txt)
+                , (if isGameEnded model then
+                    el
+                        [ centerY
+                        , bgSpecialKey
+                        , Font.color colorWhite
+                        , Font.size (clampInt 12 18 (size - 2))
+                        , Border.rounded 6
+                        , paddingXY 9 4
+                        , Ev.onClick Share
+                        ]
+                        (text "Condividi")
+
+                  else
+                    text ""
+                  )
+                ]
+            )
         )
 
 
-noticeText : Model -> String
-noticeText model =
-    if isGameWon model then
-        "YAY 🎉"
+bandText : Model -> String
+bandText model =
+    case model.notice of
+        Just n ->
+            n
 
-    else if isGameEnded model then
-        -- Reveal the word of the day on a loss: it is public anyway tomorrow
-        "Oh noes 🥺 — la parola era " ++ String.fromList model.solution
+        Nothing ->
+            if isGameWon model then
+                "YAY 🎉"
+
+            else if isGameEnded model then
+                -- Reveal the word on a loss: it is public anyway tomorrow
+                "Oh noes 🥺 — la parola era " ++ String.fromList model.solution
+
+            else if model.dayOffset < 0 then
+                "Modo pratica — rigioca una parola del passato"
+
+            else
+                ""
+
+
+
+--- RULES MODAL
+
+
+viewModal : Model -> Element Msg
+viewModal model =
+    if not model.rulesOpen then
+        Element.none
 
     else
-        model.notice
+        -- The dark strips above and below the panel tap away the modal; the
+        -- panel itself carries no close handler, so clicks inside it cannot
+        -- bubble to a close target (elm-ui 1.1.8 events have no
+        -- stopPropagation option). Esc and the button close it as well.
+        el
+            [ width fill
+            , height fill
+            , Background.color (Element.rgba 0 0 0 0.72)
+            ]
+            (column [ width fill, height fill ]
+                [ el [ width fill, height (fillPortion 2), Ev.onClick CloseRules ] Element.none
+                , el
+                    [ centerX
+                    , width (fill |> maximum 380)
+                    , padding 16
+                    , Background.color colorPanel
+                    , Border.rounded 12
+                    , Border.color colorDim
+                    , Border.width 1
+                    , Font.color colorWhite
+                    ]
+                    (column [ width fill, spacing 10 ] rulesContent)
+                , el [ width fill, height (fillPortion 3), Ev.onClick CloseRules ] Element.none
+                ]
+            )
+
+
+rulesContent : List (Element Msg)
+rulesContent =
+    let
+        mini =
+            24
+
+        example =
+            rematch [ 'A', 'M', 'A', 'C', 'A' ] [ 'C', 'A', 'D', 'D', 'E' ]
+
+        legend bg ch label =
+            row [ spacing 8, width fill ]
+                [ el [ centerY ] (exampleTile mini bg ch)
+                , el [ centerY, width fill, Font.size 14 ] (text label)
+                ]
+    in
+    [ el [ Font.size 20, Font.bold ] (text "Come si gioca")
+    , flow "Indovina la parola del giorno in 6 tentativi. Ogni tentativo deve essere una parola italiana di 5 lettere presente nel vocabolario."
+    , paragraph [ width fill, Font.size 15, Font.bold ] [ text "Esempio: tentativo AMACA con parola CADDE" ]
+    , row [ spacing 5 ] (List.map (\match -> exampleTile mini (tileBgOf match) (tileChar match)) example)
+    , legend bgPresent 'A' "c'è nella parola, ma in un'altra posizione"
+    , legend bgExact 'D' "c'è ed è al posto giusto"
+    , legend bgMissing 'M' "non c'è nella parola"
+    , flow "Una parola nuova ogni giorno, a mezzanotte UTC. Con ◀ ▶ puoi rigiocare le parole dei giorni passati (modalità pratica), e con Condividi puoi pubblicare il risultato."
+    , el [ centerX, Font.bold, Font.size 16, bgSpecialKey, Font.color colorWhite, Border.rounded 6, paddingXY 14 6, Ev.onClick CloseRules ]
+        (text "Ho capito!")
+    ]
+
+
+{-| Wrapping body copy: elm-ui only wraps text inside a paragraph container.
+-}
+flow : String -> Element Msg
+flow s =
+    paragraph [ width fill, Font.size 15 ] [ text s ]
+
+
+tileBgOf : MatchedChar -> Attribute Msg
+tileBgOf m =
+    tileBgColor (FilledTile m)
+
+
+exampleTile : Int -> Attribute Msg -> Char -> Element Msg
+exampleTile size bg ch =
+    el
+        [ width (px size)
+        , height (px size)
+        , Border.color colorDim
+        , Border.width 2
+        , Border.rounded 4
+        , bg
+        ]
+        (el [ centerX, centerY, Font.color colorWhite, Font.size (size * 2 // 3), Font.bold ]
+            (text (String.fromChar ch))
+        )
 
 
 
@@ -641,6 +1119,7 @@ viewTile m tile =
         , height (px m.tile)
         , Border.color (tileBorderColor tile)
         , Border.width 2
+        , Border.rounded 6
         , tileBgColor tile
         ]
         (viewTileChar m tile)
@@ -829,6 +1308,7 @@ viewMakeButton model m k =
         , width (px (viewKeyWidth m k))
         , height (px m.keyH)
         , Font.size m.keyFont
+        , Border.rounded 6
         , Ev.onClick (viewKeyEvent k)
         ]
         (el [ centerX, centerY ] (text (viewKeyString k)))
@@ -850,6 +1330,14 @@ colorGray =
 
 colorDarkGray =
     rgb255 51 51 51
+
+
+colorDim =
+    rgb255 110 110 110
+
+
+colorPanel =
+    rgb255 40 40 40
 
 
 colorWhite =
@@ -886,6 +1374,10 @@ bgExact =
 
 bgPresent =
     Background.color colorAkiPurple
+
+
+bgMissing =
+    Background.color colorDarkGray
 
 
 bgSpecialKey =
