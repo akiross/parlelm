@@ -33,6 +33,91 @@
         /* no double-tap zoom delay on the on-screen keyboard */
         touch-action: manipulation;
       }
+      .ptr {
+        cursor: pointer;
+      }
+      /* A tile pops in when its verdict appears (the class is added by Elm
+         exactly then). The per-column delay gives Wordle's wave effect. */
+      @keyframes pop {
+        0% {
+          transform: scale(1);
+        }
+        50% {
+          transform: scale(1.18);
+        }
+        100% {
+          transform: scale(1);
+        }
+      }
+      .pop {
+        animation: pop 0.18s ease-in-out both;
+      }
+      .pop.d1 {
+        animation-delay: 0.07s;
+      }
+      .pop.d2 {
+        animation-delay: 0.14s;
+      }
+      .pop.d3 {
+        animation-delay: 0.21s;
+      }
+      .pop.d4 {
+        animation-delay: 0.28s;
+      }
+      /* The board shakes when a guess is refused. */
+      @keyframes shake {
+        10%,
+        90% {
+          transform: translateX(-2px);
+        }
+        20%,
+        80% {
+          transform: translateX(4px);
+        }
+        30%,
+        50%,
+        70% {
+          transform: translateX(-7px);
+        }
+        40%,
+        60% {
+          transform: translateX(7px);
+        }
+      }
+      .shake {
+        animation: shake 0.5s ease-in-out both;
+      }
+      /* Modals fade in with the panel rising a little. */
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+      .fade {
+        animation: fade 0.18s ease-out both;
+      }
+      @keyframes rise {
+        from {
+          transform: translateY(24px);
+        }
+        to {
+          transform: translateY(0);
+        }
+      }
+      .rise {
+        animation: rise 0.22s ease-out both;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .pop,
+        .shake,
+        .fade,
+        .rise {
+          animation: none;
+        }
+      }
     </style>
   </head>
   <body>
@@ -41,6 +126,18 @@
       var app = Elm.Main.init({
         node: document.getElementById("main"),
         flags: { width: window.innerWidth, height: window.innerHeight },
+      });
+      // Stats persistence: replay the saved blob once at boot, then keep
+      // localStorage in sync with every `saveState` the app emits.
+      var STORE_KEY = "parolelm-v1";
+      try {
+        var saved = window.localStorage.getItem(STORE_KEY);
+        if (saved) app.ports.loadState.send(saved);
+      } catch (e) {}
+      app.ports.saveState.subscribe(function (json) {
+        try {
+          window.localStorage.setItem(STORE_KEY, json);
+        } catch (e) {}
       });
       // Share the result: Web Share when available (phones), clipboard
       // otherwise; report the outcome back to Elm on the `shared` port.

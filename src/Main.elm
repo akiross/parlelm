@@ -8,7 +8,9 @@ import Element.Background as Background
 import Element.Border as Border
 import Element.Events as Ev
 import Element.Font as Font
+import Html.Attributes
 import Json.Decode as Decode
+import Json.Encode as Encode
 import Task
 import Time exposing (Month(..))
 import Url exposing (Url)
@@ -23,6 +25,16 @@ port share : String -> Cmd msg
 
 
 port shared : (String -> msg) -> Sub msg
+
+
+{-| Persistence: the saved JSON blob arrives once at boot through `loadState`
+and every change goes back out through `saveState`; index.html maps it to
+localStorage.
+-}
+port saveState : String -> Cmd msg
+
+
+port loadState : (String -> msg) -> Sub msg
 
 
 main =
@@ -49,14 +61,42 @@ type alias Model =
     , current : List Char
     , solution : List Char
     , now : Time.Posix
+    , clock : Time.Posix
     , timestamp : Time.Posix
     , dayOffset : Int
     , deepLink : Maybe Int
     , viewport : Viewport
     , notice : Maybe String
-    , rulesOpen : Bool
+    , modal : Modal
+    , stats : Stats
+    , flip : Bool
     , key : Nav.Key
     }
+
+
+type Modal
+    = NoModal
+    | Rules
+    | Results
+
+
+{-| Lifetime stats, persisted in localStorage (see tools notes in the
+README). `lastDay`/`lastWin` drive the streak chain.
+-}
+type alias Stats =
+    { played : Int
+    , wins : Int
+    , streak : Int
+    , maxStreak : Int
+    , dist : List Int
+    , lastDay : Int
+    , lastWin : Bool
+    }
+
+
+statsZero : Stats
+statsZero =
+    { played = 0, wins = 0, streak = 0, maxStreak = 0, dist = [ 0, 0, 0, 0, 0, 0 ], lastDay = -1, lastWin = False }
 
 
 init : Viewport -> Url -> Nav.Key -> ( Model, Cmd Msg )
@@ -65,12 +105,15 @@ init viewport url key =
       , current = []
       , solution = [ 'A', 'M', 'I', 'C', 'Y' ]
       , now = Time.millisToPosix 0
+      , clock = Time.millisToPosix 0
       , timestamp = dayPosix 0
       , dayOffset = 0
       , deepLink = daysFromPath url.path
       , viewport = viewport
       , notice = Nothing
-      , rulesOpen = False
+      , modal = NoModal
+      , stats = statsZero
+      , flip = False
       , key = key
       }
       -- The deep-linked day can only be resolved once the clock arrives,
@@ -84,30 +127,54 @@ type Msg
     | Backspace
     | Confirm
     | QueryTime Time.Posix
+    | Tick Time.Posix
     | ViewportResized Int Int
     | UrlChanged Url
     | DayShift Int
+    | GoToday
     | OpenRules
-    | CloseRules
+    | OpenResults
+    | CloseModal
+    | ToggleFlip
     | Share
     | Shared String
+    | StateLoaded String
     | NoOp
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
-    -- While the rules modal is open the game is frozen: only the modal
-    -- itself and infrastructure messages are handled.
-    if model.rulesOpen then
+    -- While a modal is open the game is frozen: only the modal itself and
+    -- infrastructure messages are handled.
+    if model.modal /= NoModal then
         case msg of
-            CloseRules ->
-                ( { model | rulesOpen = False }, Cmd.none )
+            CloseModal ->
+                ( { model | modal = NoModal }, Cmd.none )
+
+            OpenRules ->
+                ( { model | modal = Rules }, Cmd.none )
+
+            OpenResults ->
+                ( { model | modal = Results }, Cmd.none )
 
             ViewportResized width height ->
                 ( { model | viewport = Viewport width height }, Cmd.none )
 
             QueryTime t ->
                 ( updateTime t model, Cmd.none )
+
+            Tick t ->
+                ( { model | clock = t }, Cmd.none )
+
+            Shared status ->
+                ( sharedResult status model, Cmd.none )
+
+            StateLoaded json ->
+                let
+                    restored =
+                        applySaved json model
+                in
+                ( restored, saveState (encodeState restored) )
 
             _ ->
                 ( model, Cmd.none )
@@ -137,7 +204,27 @@ update msg model =
                     ( { model | notice = Just ("«" ++ String.fromList model.current ++ "» non è nel vocabolario!") }, Cmd.none )
 
                 else
-                    ( confirmGuess model, Cmd.none )
+                    let
+                        played =
+                            confirmGuess model
+
+                        -- Today's finished game pops the results sheet and
+                        -- counts in the lifetime stats; practice days stay
+                        -- local to the day (like Wordle's practice mode).
+                        ( final, cmd ) =
+                            if isGameEnded played && model.dayOffset == 0 then
+                                let
+                                    newStats =
+                                        scoreGame played
+                                in
+                                ( { played | stats = newStats, modal = Results }
+                                , saveState (encodeState { played | stats = newStats })
+                                )
+
+                            else
+                                ( played, Cmd.none )
+                    in
+                    ( final, cmd )
 
             Backspace ->
                 -- Remove last character from current, as long as the game runs
@@ -149,6 +236,9 @@ update msg model =
 
             QueryTime t ->
                 ( updateTime t model, Cmd.none )
+
+            Tick t ->
+                ( { model | clock = t }, Cmd.none )
 
             ViewportResized width height ->
                 ( { model | viewport = Viewport width height }, Cmd.none )
@@ -182,11 +272,20 @@ update msg model =
                     , Nav.pushUrl model.key (pathForOffset newOffset model.now)
                     )
 
-            OpenRules ->
-                ( { model | rulesOpen = True }, Cmd.none )
+            GoToday ->
+                ( shiftTo 0 model |> (\mm -> { mm | deepLink = Nothing }), Nav.pushUrl model.key "/" )
 
-            CloseRules ->
-                ( { model | rulesOpen = False }, Cmd.none )
+            OpenRules ->
+                ( { model | modal = Rules }, Cmd.none )
+
+            OpenResults ->
+                ( { model | modal = Results }, Cmd.none )
+
+            CloseModal ->
+                ( { model | modal = NoModal }, Cmd.none )
+
+            ToggleFlip ->
+                ( { model | flip = not model.flip }, saveState (encodeState model) )
 
             Share ->
                 if not (isGameEnded model) then
@@ -196,19 +295,27 @@ update msg model =
                     ( { model | notice = Nothing }, share (shareText model) )
 
             Shared status ->
-                case status of
-                    "copiato" ->
-                        ( { model | notice = Just "Risultato copiato negli appunti ✓" }, Cmd.none )
+                ( sharedResult status model, Cmd.none )
 
-                    "errore" ->
-                        ( { model | notice = Just "Condivisione non riuscita 😕" }, Cmd.none )
-
-                    _ ->
-                        -- "condiviso" or "annullato": nothing to report
-                        ( { model | notice = Nothing }, Cmd.none )
+            StateLoaded json ->
+                ( applySaved json model, Cmd.none )
 
             NoOp ->
                 ( model, Cmd.none )
+
+
+sharedResult : String -> Model -> Model
+sharedResult status model =
+    case status of
+        "copiato" ->
+            { model | notice = Just "Risultato copiato negli appunti ✓" }
+
+        "errore" ->
+            { model | notice = Just "Condivisione non riuscita 😕" }
+
+        _ ->
+            -- "condiviso" or "annullato": nothing to report
+            { model | notice = Nothing }
 
 
 confirmGuess : Model -> Model
@@ -220,53 +327,142 @@ confirmGuess model =
     { model | current = [], guesses = model.guesses ++ [ matched ], notice = Nothing }
 
 
-{-| The day counter and the secret word depend on `now`, so every time the
-clock arrives recompute them, consuming a deep link if one is pending and
-keeping `dayOffset` inside the valid range `[-currentDays, 0]`.
+{-| Fold the finished game of the day into the lifetime stats. A day counts
+once (`lastDay` guard); a win keeps the streak alive when the previous win
+was yesterday, otherwise it restarts at 1.
 -}
-updateTime : Time.Posix -> Model -> Model
-updateTime t model =
+scoreGame : Model -> Stats
+scoreGame model =
     let
-        currentDays =
-            max 0 (daysSinceStart t)
+        s =
+            model.stats
 
-        offset =
-            case model.deepLink of
-                Just days ->
-                    clampInt (negate currentDays) 0 (days - currentDays)
+        day =
+            daysSinceStart model.timestamp
 
-                Nothing ->
-                    clampInt (negate currentDays) 0 model.dayOffset
+        won =
+            isGameWon model
 
-        stamp =
-            dayPosix (currentDays + offset)
+        streak =
+            if won then
+                if s.lastDay == day - 1 && s.lastWin then
+                    s.streak + 1
+
+                else
+                    1
+
+            else
+                0
+
+        n =
+            List.length model.guesses - 1
+
+        dist =
+            if won && n >= 0 && n < 6 then
+                setNth n ((+) 1) s.dist
+
+            else
+                s.dist
     in
-    { model
-        | now = t
-        , dayOffset = offset
-        , deepLink = Nothing
-        , timestamp = stamp
-        , solution = String.toList (getSecretWord stamp)
-    }
+    if s.lastDay == day then
+        s
+
+    else
+        { s
+            | played = s.played + 1
+            , wins = s.wins + (if won then 1 else 0)
+            , streak = streak
+            , maxStreak = max s.maxStreak streak
+            , dist = dist
+            , lastDay = day
+            , lastWin = won
+        }
 
 
-{-| Switch to another day (practice mode): reset the game and recompute the
-secret word for that day.
+setNth : Int -> (Int -> Int) -> List Int -> List Int
+setNth i f xs =
+    List.indexedMap (\j v -> if j == i then f v else v) xs
+
+
+
+--- PERSISTENCE
+
+
+encodeState : Model -> String
+encodeState model =
+    Encode.encode 0 <|
+        Encode.object
+            [ ( "played", Encode.int model.stats.played )
+            , ( "wins", Encode.int model.stats.wins )
+            , ( "streak", Encode.int model.stats.streak )
+            , ( "max", Encode.int model.stats.maxStreak )
+            , ( "dist", Encode.list Encode.int model.stats.dist )
+            , ( "lastDay", Encode.int model.stats.lastDay )
+            , ( "lastWin", Encode.bool model.stats.lastWin )
+            , ( "flip", Encode.bool model.flip )
+            ]
+
+
+decodeState : Decode.Decoder ( Stats, Bool )
+decodeState =
+    Decode.map2 Tuple.pair
+        (Decode.map7 Stats
+            (Decode.field "played" Decode.int)
+            (Decode.field "wins" Decode.int)
+            (Decode.field "streak" Decode.int)
+            (Decode.field "max" Decode.int)
+            (Decode.field "dist" (Decode.list Decode.int))
+            (Decode.field "lastDay" Decode.int)
+            (Decode.field "lastWin" Decode.bool)
+        )
+        (Decode.field "flip" Decode.bool)
+
+
+applySaved : String -> Model -> Model
+applySaved json model =
+    case Decode.decodeString decodeState json of
+        Ok ( stats, flip ) ->
+            { model | stats = stats, flip = flip }
+
+        Err _ ->
+            model
+
+
+
+--- CLOCK
+
+
+{-| Seconds until the next UTC midnight, when the word of the day changes.
 -}
-shiftTo : Int -> Model -> Model
-shiftTo offset model =
+secondsToMidnight : Time.Posix -> Int
+secondsToMidnight t =
     let
-        stamp =
-            dayPosix (max 0 (daysSinceStart model.now) + offset)
+        millis =
+            Time.posixToMillis t
+
+        dayMillis =
+            86400000
     in
-    { model
-        | dayOffset = offset
-        , timestamp = stamp
-        , solution = String.toList (getSecretWord stamp)
-        , guesses = []
-        , current = []
-        , notice = Nothing
-    }
+    -- integer division, safe for our range
+    (dayMillis - remainderBy dayMillis millis) // 1000
+
+
+nextWordText : Time.Posix -> String
+nextWordText clock =
+    let
+        s =
+            secondsToMidnight clock
+
+        h =
+            s // 3600
+
+        m =
+            remainderBy 60 (s // 60)
+
+        sec =
+            remainderBy 60 s
+    in
+    "Nuova parola tra " ++ String.fromInt h ++ "h " ++ pad2 m ++ "m " ++ pad2 sec ++ "s"
 
 
 
@@ -372,6 +568,52 @@ pathForOffset offset now =
         "/" ++ toUtcDate (dayPosix (max 0 (daysSinceStart now) + offset))
 
 
+updateTime : Time.Posix -> Model -> Model
+updateTime t model =
+    let
+        currentDays =
+            max 0 (daysSinceStart t)
+
+        offset =
+            case model.deepLink of
+                Just days ->
+                    clampInt (negate currentDays) 0 (days - currentDays)
+
+                Nothing ->
+                    clampInt (negate currentDays) 0 model.dayOffset
+
+        stamp =
+            dayPosix (currentDays + offset)
+    in
+    { model
+        | now = t
+        , clock = t
+        , dayOffset = offset
+        , deepLink = Nothing
+        , timestamp = stamp
+        , solution = String.toList (getSecretWord stamp)
+    }
+
+
+{-| Switch to another day (practice mode): reset the game and recompute the
+secret word for that day.
+-}
+shiftTo : Int -> Model -> Model
+shiftTo offset model =
+    let
+        stamp =
+            dayPosix (max 0 (daysSinceStart model.now) + offset)
+    in
+    { model
+        | dayOffset = offset
+        , timestamp = stamp
+        , solution = String.toList (getSecretWord stamp)
+        , guesses = []
+        , current = []
+        , notice = Nothing
+    }
+
+
 
 --- RESULT SHARING
 
@@ -427,16 +669,15 @@ emojiFor m =
 
 subscriptions : Model -> Sub Msg
 subscriptions _ =
-    -- Let's decode the `key` field as a string, then try to decode
-    -- the string and see if it is a valid character: if the character is invalid,
-    -- the decoding should fail and no message shall be send: only Enter,
-    -- Backspace, Escape and letters are valid.
-    -- onResize keeps the layout in sync with mobile browsers that shrink the
-    -- viewport when the URL bar shows or hides.
+    -- Key decoding: only Enter, Backspace, Escape and letters pass, anything
+    -- else fails the decoder and sends nothing. onResize keeps the layout in
+    -- sync with mobile URL bars; Tick drives the next-word countdown.
     Sub.batch
         [ Browser.Events.onKeyDown (Decode.andThen decodeKey (Decode.field "key" Decode.string))
         , Browser.Events.onResize ViewportResized
         , shared Shared
+        , loadState StateLoaded
+        , Time.every 1000 Tick
         ]
 
 
@@ -455,7 +696,7 @@ decodeKey str =
             Decode.succeed Backspace
 
         "Escape" ->
-            Decode.succeed CloseRules
+            Decode.succeed CloseModal
 
         _ ->
             case String.uncons str of
@@ -597,7 +838,7 @@ metrics vp =
     , headerFont = clampInt 12 17 (headerH * 3 // 5)
     , subH = subH
     , noticeH = noticeH
-    , noticeFont = clampInt 14 22 (noticeH * 3 // 5)
+    , noticeFont = clampInt 12 22 (noticeH * 3 // 5)
     , keyW = keyW
     , keyH = keyH
     , keyGap = keyGap
@@ -627,14 +868,31 @@ viewApp model =
     let
         m =
             metrics model.viewport
+
+        head =
+            [ viewHeader model m
+            , viewDateLine model m
+            ]
+
+        board =
+            viewGridArea model m
+
+        band =
+            viewNoticeArea model m
+
+        keyboard =
+            viewKeyboardArea model m
+
+        -- In flip mode the keyboard moves to the top for one-handed use,
+        -- mirroring the board/band stack (Wordle's "flip").
+        rest =
+            if model.flip then
+                [ keyboard, band, board ]
+
+            else
+                [ board, band, keyboard ]
     in
-    column [ width fill, height fill ]
-        [ viewHeader model m
-        , viewDateLine model m
-        , viewGridArea model m
-        , viewNoticeArea model m
-        , viewKeyboardArea model m
-        ]
+    column [ width fill, height fill ] (head ++ rest)
 
 
 
@@ -654,16 +912,112 @@ viewHeader model m =
         ]
         [ el [ width (fillPortion 1) ]
             (row [ spacing 5 ]
-                [ viewDayButton model "◀" -1
-                , viewDayButton model "▶" 1
+                ([ viewDayButton model "◀" -1
+                 , viewDayButton model "▶" 1
+                 ]
+                    ++ (if model.dayOffset < 0 then
+                            [ el
+                                [ Border.color colorDim
+                                , Border.width 1
+                                , Border.rounded 10
+                                , paddingXY 7 0
+                                , Font.size (m.headerFont - 2)
+                                , Font.color colorGray
+                                , Ev.onClick GoToday
+                                , uiBtn
+                                ]
+                                (text "oggi")
+                            ]
+
+                        else
+                            []
+                       )
+                )
+            )
+        , el [ width (fillPortion 1) ]
+            (el [ centerX ]
+                (viewLogo (vpWide model))
+            )
+        , el [ width (fillPortion 1) ]
+            (row [ alignRight, spacing 5 ]
+                [ el [ uiBtn, paddingXY 8 1, Ev.onClick OpenResults ] viewChartIcon
+                , el
+                    [ uiBtn
+                    , Border.color colorDim
+                    , Border.width 1
+                    , Border.rounded 5
+                    , paddingXY 8 1
+                    , Ev.onClick ToggleFlip
+                    , if model.flip then
+                        Font.color colorAkiPurpleLight
+
+                      else
+                        padding 0
+                    ]
+                    (text "⇅")
+                , el
+                    [ uiBtn
+                    , Border.color colorDim
+                    , Border.width 1
+                    , Border.rounded 5
+                    , paddingXY 9 1
+                    , Ev.onClick OpenRules
+                    ]
+                    (text "?")
                 ]
             )
-        , el [ width (fillPortion 1) ] (el [ centerX ] (text "PAROLELM"))
-        , el [ width (fillPortion 1) ]
-            (el [ alignRight, Border.color colorDim, Border.width 1, Border.rounded 5, paddingXY 10 1, Ev.onClick OpenRules ]
-                (text "?")
-            )
         ]
+
+
+vpWide : Model -> Bool
+vpWide model =
+    model.viewport.width >= 380
+
+
+{-| The four corner tiles of a five-square board: the wordmark's buddy.
+The word itself only shows when there is room for it.
+-}
+viewLogo : Bool -> Element Msg
+viewLogo showWord =
+    row [ spacing 6 ]
+        ([ row [ spacing 2, centerY ]
+            [ logoSq bgPresent
+            , logoSq bgExact
+            , logoSq bgWhite
+            , logoSq bgSpecialKey
+            ]
+         ]
+            ++ (if showWord then
+                    [ text "PAROLELM" ]
+
+                else
+                    []
+               )
+        )
+
+
+logoSq : Attribute Msg -> Element Msg
+logoSq bg =
+    el [ width (px 7), height (px 7), Border.rounded 2, bg ] Element.none
+
+
+viewChartIcon : Element Msg
+viewChartIcon =
+    row [ spacing 2 ]
+        [ iconBar 5
+        , iconBar 9
+        , iconBar 13
+        ]
+
+
+iconBar : Int -> Element Msg
+iconBar h =
+    el [ width (px 3), height (px h), Background.color colorWhite, Border.rounded 1 ] Element.none
+
+
+uiBtn : Attribute msg
+uiBtn =
+    htmlAttribute (Html.Attributes.class "ptr")
 
 
 viewDayButton : Model -> String -> Int -> Element Msg
@@ -692,11 +1046,12 @@ viewDayButton model label delta =
         , Border.rounded 5
         , paddingXY 8 1
         , Font.color color
+        , uiBtn
         , if enabled then
             Ev.onClick (DayShift delta)
 
           else
-            Border.color colorDim
+            padding 0
         ]
         (text label)
 
@@ -791,12 +1146,22 @@ toMonthNumber month =
 
 viewNoticeArea : Model -> Metrics -> Element Msg
 viewNoticeArea model m =
+    el
+        [ width fill
+        , height (px m.noticeH)
+        , bgDarkGray
+        ]
+        (el [ centerX, centerY ] (viewToast model m))
+
+
+viewToast : Model -> Metrics -> Element Msg
+viewToast model m =
     let
         txt =
             bandText model
 
-        -- Shrink the font for long sentences so the message still fits on
-        -- one line on a narrow phone; wrapping is the fallback.
+        -- Shrink the font for long sentences so the toast still fits on one
+        -- line on a narrow phone; wrapping is the fallback.
         shareReserve =
             if isGameEnded model then
                 110
@@ -813,39 +1178,51 @@ viewNoticeArea model m =
         size =
             clampInt 12 m.noticeFont (min m.noticeFont fitFont)
     in
-    el
-        [ width fill
-        , height (px m.noticeH)
-        , bgDarkGray
-        ]
-        (el [ centerX, centerY ]
-            (row [ spacing 10 ]
-                [ el
-                    [ centerY
-                    , Font.center
-                    , Font.color colorWhite
-                    , Font.size size
-                    , Font.bold
-                    ]
-                    (text txt)
-                , (if isGameEnded model then
-                    el
-                        [ centerY
-                        , bgSpecialKey
-                        , Font.color colorWhite
-                        , Font.size (clampInt 12 18 (size - 2))
-                        , Border.rounded 6
-                        , paddingXY 9 4
-                        , Ev.onClick Share
-                        ]
-                        (text "Condividi")
+    if String.isEmpty txt then
+        row [ spacing 10 ]
+            [ if isGameEnded model then
+                viewShareButton size
 
-                  else
-                    text ""
-                  )
+              else
+                text ""
+            ]
+
+    else
+        row [ spacing 10 ]
+            [ el
+                [ centerY
+                , Font.center
+                , Font.color colorWhite
+                , Font.size size
+                , Font.bold
+                , Background.color colorPanel
+                , Border.rounded 8
+                , Border.color colorDim
+                , Border.width 1
+                , paddingXY 10 4
                 ]
-            )
-        )
+                (text txt)
+            , if isGameEnded model then
+                viewShareButton size
+
+              else
+                text ""
+            ]
+
+
+viewShareButton : Int -> Element Msg
+viewShareButton size =
+    el
+        [ centerY
+        , bgSpecialKey
+        , Font.color colorWhite
+        , Font.size (clampInt 12 18 (size - 2))
+        , Border.rounded 8
+        , paddingXY 10 4
+        , uiBtn
+        , Ev.onClick Share
+        ]
+        (text "Condividi")
 
 
 bandText : Model -> String
@@ -870,40 +1247,59 @@ bandText model =
 
 
 
---- RULES MODAL
+--- MODALS
 
 
 viewModal : Model -> Element Msg
 viewModal model =
-    if not model.rulesOpen then
-        Element.none
+    case model.modal of
+        NoModal ->
+            Element.none
 
-    else
-        -- The dark strips above and below the panel tap away the modal; the
-        -- panel itself carries no close handler, so clicks inside it cannot
-        -- bubble to a close target (elm-ui 1.1.8 events have no
-        -- stopPropagation option). Esc and the button close it as well.
-        el
-            [ width fill
-            , height fill
-            , Background.color (Element.rgba 0 0 0 0.72)
-            ]
-            (column [ width fill, height fill ]
-                [ el [ width fill, height (fillPortion 2), Ev.onClick CloseRules ] Element.none
-                , el
-                    [ centerX
-                    , width (fill |> maximum 380)
-                    , padding 16
-                    , Background.color colorPanel
-                    , Border.rounded 12
-                    , Border.color colorDim
-                    , Border.width 1
-                    , Font.color colorWhite
-                    ]
-                    (column [ width fill, spacing 10 ] rulesContent)
-                , el [ width fill, height (fillPortion 3), Ev.onClick CloseRules ] Element.none
+        Rules ->
+            viewModalShell model rulesContent
+
+        Results ->
+            viewModalShell model (resultsContent model)
+
+
+viewModalShell : Model -> List (Element Msg) -> Element Msg
+viewModalShell model content =
+    -- The dark strips above and below the panel tap away the modal; the
+    -- panel itself carries no close handler, so clicks inside it cannot
+    -- bubble to a close target (elm-ui 1.1.8 events have no
+    -- stopPropagation option). Esc and the ✕ close it as well.
+    el
+        [ width fill
+        , height fill
+        , Background.color (Element.rgba 0 0 0 0.72)
+        , htmlAttribute (Html.Attributes.class "fade")
+        ]
+        (column [ width fill, height fill ]
+            [ el [ width fill, height (fillPortion 2), Ev.onClick CloseModal ] Element.none
+            , el
+                [ centerX
+                , width (fill |> maximum 380)
+                , padding 16
+                , Background.color colorPanel
+                , Border.rounded 12
+                , Border.color colorDim
+                , Border.width 1
+                , Font.color colorWhite
+                , htmlAttribute (Html.Attributes.class "rise")
                 ]
-            )
+                (column [ width fill, spacing 10 ] content)
+            , el [ width fill, height (fillPortion 3), Ev.onClick CloseModal ] Element.none
+            ]
+        )
+
+
+modalTitle : String -> Element Msg
+modalTitle t =
+    row [ width fill ]
+        [ el [ Font.size 20, Font.bold ] (text t)
+        , el [ alignRight, Font.color colorGray, Font.size 18, uiBtn, Ev.onClick CloseModal ] (text "✕")
+        ]
 
 
 rulesContent : List (Element Msg)
@@ -918,32 +1314,160 @@ rulesContent =
         legend bg ch label =
             row [ spacing 8, width fill ]
                 [ el [ centerY ] (exampleTile mini bg ch)
-                , el [ centerY, width fill, Font.size 14 ] (text label)
+                , paragraph [ centerY, width fill, Font.size 14 ] [ text label ]
                 ]
     in
-    [ el [ Font.size 20, Font.bold ] (text "Come si gioca")
+    [ modalTitle "Come si gioca"
     , flow "Indovina la parola del giorno in 6 tentativi. Ogni tentativo deve essere una parola italiana di 5 lettere presente nel vocabolario."
     , paragraph [ width fill, Font.size 15, Font.bold ] [ text "Esempio: tentativo AMACA con parola CADDE" ]
     , row [ spacing 5 ] (List.map (\match -> exampleTile mini (tileBgOf match) (tileChar match)) example)
     , legend bgPresent 'A' "c'è nella parola, ma in un'altra posizione"
     , legend bgExact 'D' "c'è ed è al posto giusto"
     , legend bgMissing 'M' "non c'è nella parola"
-    , flow "Una parola nuova ogni giorno, a mezzanotte UTC. Con ◀ ▶ puoi rigiocare le parole dei giorni passati (modalità pratica), e con Condividi puoi pubblicare il risultato."
-    , el [ centerX, Font.bold, Font.size 16, bgSpecialKey, Font.color colorWhite, Border.rounded 6, paddingXY 14 6, Ev.onClick CloseRules ]
-        (text "Ho capito!")
+    , flow "Una parola nuova ogni giorno, a mezzanotte UTC. Con ◀ ▶ rigiochi le parole passate (modalità pratica), ⇅ sposta la griglia sotto la tastiera per giocare con una mano, e con Condividi pubblica il risultato."
+    , flow "Le statistiche restano su questo dispositivo, non lasciano mai il telefono."
+    , el [ centerX, Font.bold, Font.size 16, bgSpecialKey, Font.color colorWhite, Border.rounded 8, paddingXY 14 6, uiBtn, Ev.onClick CloseModal ]
+        (text "Gioca!")
     ]
 
 
-{-| Wrapping body copy: elm-ui only wraps text inside a paragraph container.
--}
 flow : String -> Element Msg
 flow s =
     paragraph [ width fill, Font.size 15 ] [ text s ]
 
 
-tileBgOf : MatchedChar -> Attribute Msg
-tileBgOf m =
-    tileBgColor (FilledTile m)
+resultsContent : Model -> List (Element Msg)
+resultsContent model =
+    let
+        ended =
+            isGameEnded model
+
+        today =
+            model.dayOffset == 0
+
+        outcome =
+            if not ended then
+                flow ("La partita è in corso — " ++ String.fromInt (List.length model.guesses) ++ "/6 tentativi usati.")
+
+            else if isGameWon model then
+                el [ width fill, Font.size 22, Font.bold ] (text ("YAY 🎉  " ++ String.fromInt (List.length model.guesses) ++ "/6"))
+
+            else
+                el [ width fill, Font.size 22, Font.bold ] (text "Oh noes 🥺")
+
+        statsBlock =
+            if not today then
+                Element.none
+
+            else if model.stats.played == 0 then
+                flow "Nessuna partita giocata su questo dispositivo: i risultati della partita di oggi apriranno le tue statistiche."
+
+            else
+                viewStats model.stats
+
+        distribution =
+            if not today || model.stats.played == 0 then
+                Element.none
+
+            else
+                viewDistribution model
+
+        practiceNote =
+            if today then
+                Element.none
+
+            else
+                flow ("Modalità pratica — " ++ toUtcDate model.timestamp ++ ". Questa partita non conta nelle statistiche.")
+
+        shareRow =
+            row [ width fill, spacing 10 ]
+                [ if ended then
+                    viewShareButton 16
+
+                  else
+                    text ""
+                , el [ centerY, Font.size 13, Font.color colorGray ]
+                    (text (if today then nextWordText model.clock else ""))
+                ]
+    in
+    [ modalTitle (if today then "Risultati" else "Pratica")
+    , practiceNote
+    , outcome
+    , statsBlock
+    , distribution
+    , shareRow
+    ]
+
+
+viewStats : Stats -> Element Msg
+viewStats s =
+    column [ width fill, spacing 8 ]
+        [ row [ width fill ]
+            [ statCell s.played "Partite"
+            , statCell (percentWon s) "Vittorie %"
+            , statCell s.streak "Serie"
+            , statCell s.maxStreak "Record"
+            ]
+        ]
+
+
+statCell : Int -> String -> Element Msg
+statCell value label =
+    el [ width (fillPortion 1) ]
+        (column [ centerX, spacing 2 ]
+            [ el [ Font.size 20, Font.bold ] (text (String.fromInt value))
+            , el [ Font.size 11, Font.color colorGray ] (text label)
+            ]
+        )
+
+
+percentWon : Stats -> Int
+percentWon s =
+    if s.played == 0 then
+        0
+
+    else
+        s.wins * 100 // s.played
+
+
+viewDistribution : Model -> Element Msg
+viewDistribution model =
+    let
+        maxd =
+            List.maximum model.stats.dist |> Maybe.withDefault 1
+
+        highlight =
+            if isGameEnded model && isGameWon model then
+                Just (List.length model.guesses)
+
+            else
+                Nothing
+
+        bar i count =
+            let
+                isHi =
+                    highlight == Just (i + 1)
+
+                barW =
+                    24 + (110 * count) // max 1 maxd
+            in
+            row [ spacing 6, width fill ]
+                [ el [ Font.size 12, Font.color colorGray ] (text (String.fromInt (i + 1)))
+                , el
+                    [ width (px barW)
+                    , height (px 18)
+                    , Background.color (if isHi then colorAkiBlue else colorDim)
+                    , Border.rounded 4
+                    ]
+                    (el [ alignRight, centerY, Font.size 12, Font.color colorWhite, paddingXY 4 0 ]
+                        (text (String.fromInt count))
+                    )
+                ]
+    in
+    column [ width fill, spacing 3 ]
+        [ el [ Font.size 13, Font.bold ] (text "Distribuzione dei tentativi")
+        , column [ spacing 3 ] (List.indexedMap bar model.stats.dist)
+        ]
 
 
 exampleTile : Int -> Attribute Msg -> Char -> Element Msg
@@ -1018,17 +1542,35 @@ getWords model =
 
 viewGridArea : Model -> Metrics -> Element Msg
 viewGridArea model m =
-    el [ bgDarkGray, width fill, height fill ]
+    el ([ bgDarkGray, width fill, height fill ] ++ badGuessShake model)
         (column [ centerX, centerY, spacing m.tileGap ]
             (List.map (viewTileRow m) (getWords model))
         )
 
 
+{-| When a guess is refused the whole board shakes, Wordle-style: the CSS
+animation runs when the class appears on the container.
+-}
+badGuessShake : Model -> List (Attribute Msg)
+badGuessShake model =
+    case model.notice of
+        Just n ->
+            if String.startsWith "«" n || String.startsWith "Servono" n then
+                [ htmlAttribute (Html.Attributes.class "shake") ]
+
+            else
+                []
+
+        Nothing ->
+            []
+
+
 viewTileRow : Metrics -> List Tile -> Element Msg
 viewTileRow m word =
     row [ spacing m.tileGap ]
-        (List.map (viewTile m)
-            (padRightTake 5 EmptyTile word)
+        (word
+            |> padRightTake 5 EmptyTile
+            |> List.indexedMap (viewTile m)
         )
 
 
@@ -1077,7 +1619,7 @@ tileBorderColor tile =
                     colorGray
 
         UncheckedTile _ ->
-            colorDarkGray
+            colorDim
 
 
 tileFontColor : MatchedChar -> Color
@@ -1112,17 +1654,38 @@ tileChar match =
             c
 
 
-viewTile : Metrics -> Tile -> Element Msg
-viewTile m tile =
+tileBgOf : MatchedChar -> Attribute Msg
+tileBgOf m =
+    tileBgColor (FilledTile m)
+
+
+viewTile : Metrics -> Int -> Tile -> Element Msg
+viewTile m col tile =
     el
-        [ width (px m.tile)
+        ([ width (px m.tile)
         , height (px m.tile)
         , Border.color (tileBorderColor tile)
         , Border.width 2
         , Border.rounded 6
         , tileBgColor tile
         ]
+            ++ popClass tile col
+        )
         (viewTileChar m tile)
+
+
+{-| Tiles that get a verdict pop in, with a small wave delay per column
+(CSS in static/index.html): the animation restarts whenever the `pop`
+class appears on the node.
+-}
+popClass : Tile -> Int -> List (Attribute Msg)
+popClass tile col =
+    case tile of
+        FilledTile _ ->
+            [ htmlAttribute (Html.Attributes.classList [ ( "pop", True ), ( "d" ++ String.fromInt col, True ) ]) ]
+
+        _ ->
+            []
 
 
 viewTileChar : Metrics -> Tile -> Element Msg
@@ -1309,6 +1872,7 @@ viewMakeButton model m k =
         , height (px m.keyH)
         , Font.size m.keyFont
         , Border.rounded 6
+        , htmlAttribute (Html.Attributes.class "ptr")
         , Ev.onClick (viewKeyEvent k)
         ]
         (el [ centerX, centerY ] (text (viewKeyString k)))
@@ -1322,6 +1886,8 @@ viewKeyboardRow model m keys =
 
 
 --- COLORS
+-- The palette is the one from the early commits (akiross): aki blue marks
+-- an exact hit, aki purple marks a letter in the wrong position.
 
 
 colorGray =
@@ -1350,6 +1916,10 @@ colorBlack =
 
 colorAkiPurple =
     rgb255 136 0 136
+
+
+colorAkiPurpleLight =
+    rgb255 224 122 224
 
 
 colorAkiBlue =

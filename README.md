@@ -27,6 +27,16 @@ goal is to have in production version that can replace this (with changes in the
   🟦🟦🟦🟦🟦
   ```
 
+- **results sheet & statistics**: finishing today's game opens a Wordle-style
+  results sheet with the outcome, the lifetime stats (played, win rate,
+  current and best streak, guess distribution). They are stored in
+  `localStorage` only — nothing leaves the device. Practice games never
+  touch them, and a day is scored at most once
+- **flip mode**: the ⇅ button moves the keyboard to the top of the screen for
+  one-handed play (the setting is persisted too)
+- **polish**: tiles pop in with a wave when a verdict lands, the board shakes
+  on a refused guess, modals fade and rise, buttons show a pointer cursor;
+  all animations respect `prefers-reduced-motion`
 - invalid guesses get a notice ("«QQQQQ» non è nel vocabolario!") and keep
   your letters; input is locked once the game ends; a loss reveals the word
 
