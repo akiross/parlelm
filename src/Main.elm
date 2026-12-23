@@ -721,7 +721,7 @@ emojiFor m =
             "🟦"
 
         Present _ ->
-            "🟪"
+            "🟧"
 
         Missing _ ->
             "⬛"
@@ -821,6 +821,7 @@ type alias Metrics =
     , tileFont : Int
     , headerH : Int
     , headerFont : Int
+    , btn : Int
     , subH : Int
     , noticeH : Int
     , noticeFont : Int
@@ -875,7 +876,7 @@ metrics vp =
             3 * keyH + 2 * keyGap + 2 * pad
 
         headerH =
-            clampInt 26 32 (vp.height // 23)
+            clampInt 38 46 (vp.height // 18)
 
         subH =
             16
@@ -902,7 +903,8 @@ metrics vp =
     , tileGap = tileGap
     , tileFont = clampInt 12 40 (tile * 5 // 9)
     , headerH = headerH
-    , headerFont = clampInt 12 17 (headerH * 3 // 5)
+    , headerFont = clampInt 13 18 (headerH - 22)
+    , btn = headerH - 8
     , subH = subH
     , noticeH = noticeH
     , noticeFont = clampInt 12 22 (noticeH * 3 // 5)
@@ -976,25 +978,14 @@ viewHeader model m =
         , Font.size m.headerFont
         , Font.bold
         , paddingXY m.pad 0
+        , Border.widthEach { top = 0, right = 0, bottom = 1, left = 0 }
+        , Border.color headerEdge
         ]
         [ el [ width (fillPortion 1) ]
-            (row [ spacing 5 ]
-                ([ viewDayButton model "◀" -1
-                 , viewDayButton model "▶" 1
-                 ]
+            (row [ spacing 6 ]
+                ([ dayStepper model m ]
                     ++ (if model.dayOffset < 0 then
-                            [ el
-                                [ Border.color colorDim
-                                , Border.width 1
-                                , Border.rounded 10
-                                , paddingXY 7 0
-                                , Font.size (m.headerFont - 2)
-                                , Font.color colorGray
-                                , Ev.onClick GoToday
-                                , uiBtn
-                                ]
-                                (text "oggi")
-                            ]
+                            [ todayChip m ]
 
                         else
                             []
@@ -1003,34 +994,15 @@ viewHeader model m =
             )
         , el [ width (fillPortion 1) ]
             (el [ centerX ]
-                (viewLogo (vpWide model))
+                -- in practice mode the "oggi" chip takes the space, so the
+                -- wordmark steps back and only the tile mark stays
+                (viewLogo (vpWide model && model.dayOffset == 0))
             )
         , el [ width (fillPortion 1) ]
-            (row [ alignRight, spacing 5 ]
-                [ el [ uiBtn, paddingXY 8 1, Ev.onClick OpenResults ] viewChartIcon
-                , el
-                    [ uiBtn
-                    , Border.color colorDim
-                    , Border.width 1
-                    , Border.rounded 5
-                    , paddingXY 8 1
-                    , Ev.onClick ToggleFlip
-                    , if model.flip then
-                        Font.color colorAkiPurpleLight
-
-                      else
-                        padding 0
-                    ]
-                    (text "⇅")
-                , el
-                    [ uiBtn
-                    , Border.color colorDim
-                    , Border.width 1
-                    , Border.rounded 5
-                    , paddingXY 9 1
-                    , Ev.onClick OpenRules
-                    ]
-                    (text "?")
+            (row [ alignRight, spacing 6 ]
+                [ headerButton m False viewChartIcon OpenResults
+                , headerButton m model.flip (text "⇅") ToggleFlip
+                , headerButton m False (text "?") OpenRules
                 ]
             )
         ]
@@ -1087,8 +1059,46 @@ uiBtn =
     htmlAttribute (Html.Attributes.class "ptr")
 
 
-viewDayButton : Model -> String -> Int -> Element Msg
-viewDayButton model label delta =
+{-| Square header control: every header button (stats, flip, rules) has
+the exact same size and style; `active` renders the "on" state of a
+toggle in a neutral bright fill, so verdict colors stay exclusive.
+-}
+headerButton : Metrics -> Bool -> Element Msg -> Msg -> Element Msg
+headerButton m active content msg =
+    el
+        [ width (px m.btn)
+        , height (px m.btn)
+        , centerY
+        , Background.color (if active then controlOn else controlBg)
+        , Border.width 1
+        , Border.color headerEdge
+        , Border.rounded 9
+        , uiBtn
+        , Ev.onClick msg
+        ]
+        (el [ centerX, centerY ] content)
+
+
+{-| ◀ ▶ as a single segmented control: the two halves share one rounded
+frame, so they read as one day stepper rather than loose chips.
+-}
+dayStepper : Model -> Metrics -> Element Msg
+dayStepper model m =
+    row
+        [ height (px m.btn)
+        , Background.color controlBg
+        , Border.width 1
+        , Border.color headerEdge
+        , Border.rounded 9
+        ]
+        [ stepButton model m "◀" -1
+        , el [ width (px 1), height (px (m.btn - 14)), centerY, Background.color headerEdge ] Element.none
+        , stepButton model m "▶" 1
+        ]
+
+
+stepButton : Model -> Metrics -> String -> Int -> Element Msg
+stepButton model m glyph delta =
     let
         currentDays =
             max 0 (daysSinceStart model.now)
@@ -1100,27 +1110,41 @@ viewDayButton model label delta =
             else
                 model.dayOffset > negate currentDays
 
-        color =
-            if enabled then
-                colorWhite
-
-            else
-                colorDim
+        base =
+            [ width (px m.btn)
+            , height fill
+            , Font.color (if enabled then colorWhite else colorDim)
+            , Font.size (clampInt 12 16 (m.btn - 16))
+            ]
     in
-    el
-        [ Border.color colorDim
-        , Border.width 1
-        , Border.rounded 5
-        , paddingXY 8 1
-        , Font.color color
-        , uiBtn
-        , if enabled then
-            Ev.onClick (DayShift delta)
+    if enabled then
+        el (base ++ [ uiBtn, Ev.onClick (DayShift delta) ])
+            (el [ centerX, centerY ] (text glyph))
 
-          else
-            padding 0
+    else
+        el base
+            (el [ centerX, centerY ] (text glyph))
+
+
+{-| "oggi" chip shown in practice mode: same height as the stepper so the
+toolbar row stays visually aligned.
+-}
+todayChip : Metrics -> Element Msg
+todayChip m =
+    el
+        [ height (px m.btn)
+        , centerY
+        , paddingXY 10 0
+        , Background.color controlBg
+        , Border.width 1
+        , Border.color headerEdge
+        , Border.rounded 9
+        , Font.size 13
+        , Font.color colorWhite
+        , uiBtn
+        , Ev.onClick GoToday
         ]
-        (text label)
+        (el [ centerY ] (text "oggi"))
 
 
 viewDateLine : Model -> Metrics -> Element Msg
@@ -1288,11 +1312,11 @@ viewShareButton : Int -> Element Msg
 viewShareButton size =
     el
         [ centerY
-        , bgSpecialKey
-        , Font.color colorWhite
+        , bgAccent
+        , Font.color colorBlack
         , Font.size (clampInt 12 18 (size - 2))
         , Border.rounded 8
-        , paddingXY 10 4
+        , paddingXY 12 6
         , uiBtn
         , Ev.onClick Share
         ]
@@ -1396,7 +1420,21 @@ modalTitle : String -> Element Msg
 modalTitle t =
     row [ width fill ]
         [ el [ Font.size 20, Font.bold ] (text t)
-        , el [ alignRight, Font.color colorGray, Font.size 18, uiBtn, Ev.onClick CloseModal ] (text "✕")
+        , el
+            [ alignRight
+            , width (px 30)
+            , height (px 30)
+            , centerY
+            , Background.color controlBg
+            , Border.width 1
+            , Border.color headerEdge
+            , Border.rounded 8
+            , Font.color colorWhite
+            , Font.size 14
+            , uiBtn
+            , Ev.onClick CloseModal
+            ]
+            (el [ centerX, centerY ] (text "✕"))
         ]
 
 
@@ -1409,22 +1447,22 @@ rulesContent =
         example =
             rematch [ 'A', 'M', 'A', 'C', 'A' ] [ 'C', 'A', 'D', 'D', 'E' ]
 
-        legend bg ch label =
+        legend bg ink ch label =
             row [ spacing 8, width fill ]
-                [ el [ centerY ] (exampleTile mini bg ch)
+                [ el [ centerY ] (exampleTile mini bg ink ch)
                 , paragraph [ centerY, width fill, Font.size 14 ] [ text label ]
                 ]
     in
     [ modalTitle "Come si gioca"
     , flow "Indovina la parola del giorno in 6 tentativi. Ogni tentativo deve essere una parola italiana di 5 lettere presente nel vocabolario."
     , paragraph [ width fill, Font.size 15, Font.bold ] [ text "Esempio: tentativo AMACA con parola CADDE" ]
-    , row [ spacing 5 ] (List.map (\match -> exampleTile mini (tileBgOf match) (tileChar match)) example)
-    , legend bgPresent 'A' "c'è nella parola, ma in un'altra posizione"
-    , legend bgExact 'D' "c'è ed è al posto giusto"
-    , legend bgMissing 'M' "non c'è nella parola"
+    , row [ spacing 5 ] (List.map (\match -> exampleTile mini (tileBgOf match) (tileFontColor match) (tileChar match)) example)
+    , legend bgPresent colorBlack 'A' "c'è nella parola, ma in un'altra posizione"
+    , legend bgExact colorWhite 'D' "c'è ed è al posto giusto"
+    , legend bgMissing colorWhite 'M' "non c'è nella parola"
     , flow "Una parola nuova ogni giorno, a mezzanotte UTC. Con ◀ ▶ rigiochi le parole passate (modalità pratica), ⇅ sposta la griglia sotto la tastiera per giocare con una mano, e con Condividi pubblica il risultato."
     , flow "Le statistiche restano su questo dispositivo, non lasciano mai il telefono."
-    , el [ centerX, Font.bold, Font.size 16, bgSpecialKey, Font.color colorWhite, Border.rounded 8, paddingXY 14 6, uiBtn, Ev.onClick CloseModal ]
+    , el [ centerX, Font.bold, Font.size 16, bgAccent, Font.color colorBlack, Border.rounded 8, paddingXY 16 8, uiBtn, Ev.onClick CloseModal ]
         (text "Gioca!")
     ]
 
@@ -1570,12 +1608,12 @@ viewDistribution model =
                 , el
                     [ width (px barW)
                     , height (px 18)
-                    , Background.color (if isHi then colorAkiBlue else colorDim)
+                    , Background.color (if isHi then colorCyan else colorDim)
                     , Border.rounded 4
                     , htmlAttribute (Html.Attributes.classList [ ( "bar", True ), ( "d" ++ idx, True ) ])
                     ]
                     (el
-                        [ alignRight, centerY, Font.size 12, Font.color colorWhite, paddingXY 4 0
+                        [ alignRight, centerY, Font.size 12, Font.color (if isHi then colorBlack else colorWhite), paddingXY 4 0
                         , htmlAttribute (Html.Attributes.class ("barval bv" ++ idx))
                         ]
                         (text (String.fromInt count))
@@ -1588,8 +1626,8 @@ viewDistribution model =
         ]
 
 
-exampleTile : Int -> Attribute Msg -> Char -> Element Msg
-exampleTile size bg ch =
+exampleTile : Int -> Attribute Msg -> Color -> Char -> Element Msg
+exampleTile size bg ink ch =
     el
         [ width (px size)
         , height (px size)
@@ -1598,7 +1636,7 @@ exampleTile size bg ch =
         , Border.rounded 4
         , bg
         ]
-        (el [ centerX, centerY, Font.color colorWhite, Font.size (size * 2 // 3), Font.bold ]
+        (el [ centerX, centerY, Font.color ink, Font.size (size * 2 // 3), Font.bold ]
             (text (String.fromChar ch))
         )
 
@@ -1720,7 +1758,7 @@ tileBgColor tile =
         FilledTile match ->
             case match of
                 Missing _ ->
-                    bgDarkGray
+                    bgSlate
 
                 Exact _ ->
                     bgExact
@@ -1735,6 +1773,9 @@ tileBgColor tile =
             bgWhite
 
 
+{-| Borders follow their own fill (or a neutral tone): they must never
+suggest a different verdict than the tile's background does.
+-}
 tileBorderColor : Tile -> Color
 tileBorderColor tile =
     case tile of
@@ -1744,13 +1785,13 @@ tileBorderColor tile =
         FilledTile match ->
             case match of
                 Missing _ ->
-                    colorWhite
+                    colorDim
 
                 Exact _ ->
-                    colorAkiPurple
+                    colorCyan
 
                 Present _ ->
-                    colorAkiBlue
+                    colorAmber
 
                 Unknown _ ->
                     colorGray
@@ -1769,7 +1810,8 @@ tileFontColor match =
             colorWhite
 
         Present _ ->
-            colorWhite
+            -- dark ink on amber: the light fill cannot carry white text
+            colorBlack
 
         Unknown _ ->
             colorBlack
@@ -2055,8 +2097,10 @@ viewKeyboardRow model m keys =
 
 
 --- COLORS
--- The palette is the one from the early commits (akiross): aki blue marks
--- an exact hit, aki purple marks a letter in the wrong position.
+-- Semantics over vibes: cyan marks an exact hit, amber a letter in the
+-- wrong position (strongly separated in hue AND lightness so the two are
+-- never confused), graphite for neutral controls, and tones slightly
+-- above the background for "checked but absent".
 
 
 colorGray =
@@ -2083,16 +2127,36 @@ colorBlack =
     rgb255 0 0 0
 
 
-colorAkiPurple =
-    rgb255 136 0 136
+colorCyan =
+    rgb255 8 145 178
 
 
-colorAkiPurpleLight =
-    rgb255 224 122 224
+colorAmber =
+    rgb255 232 137 12
 
 
-colorAkiBlue =
-    rgb255 0 51 102
+colorGraphite =
+    rgb255 75 85 99
+
+
+colorSlate =
+    rgb255 63 63 70
+
+
+{-| Controls chrome: translucent white washes and hairlines on the dark
+background, so header buttons read as one family without competing with
+the verdict colors.
+-}
+controlBg =
+    Element.rgba 255 255 255 0.07
+
+
+controlOn =
+    Element.rgba 255 255 255 0.22
+
+
+headerEdge =
+    Element.rgba 255 255 255 0.16
 
 
 bgGray =
@@ -2107,20 +2171,28 @@ bgWhite =
     Background.color colorWhite
 
 
+bgSlate =
+    Background.color colorSlate
+
+
 bgExact =
-    Background.color colorAkiBlue
+    Background.color colorCyan
 
 
 bgPresent =
-    Background.color colorAkiPurple
+    Background.color colorAmber
 
 
 bgMissing =
-    Background.color colorDarkGray
+    Background.color colorSlate
 
 
 bgSpecialKey =
-    Background.color colorAkiBlue
+    Background.color colorGraphite
+
+
+bgAccent =
+    Background.color colorCyan
 
 
 

@@ -9,6 +9,11 @@ goal is to have in production version that can replace this (with changes in the
 
 - the word of the day changes at midnight UTC, from a curated list of Italian
   five-letter words; the day counter ("N. 1815") starts at inizio (2022-01-03)
+- **semantic colors**: cyan marks a letter in the right spot, amber a letter
+  in the wrong one (strong hue *and* lightness separation, so the two can
+  never be mistaken for each other), slate for absent letters; borders follow
+  their fill and never suggest a different verdict; original-Wordle
+  green/yellow deliberately avoided
 - responsive layout: the board and the keyboard are sized from the viewport,
   from 320px phones to desktop; touch-first (on-screen keyboard, no zoom,
   no overscroll)
