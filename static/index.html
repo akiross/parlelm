@@ -35,9 +35,19 @@
       }
       .ptr {
         cursor: pointer;
+        transition: transform 0.09s ease;
       }
-      /* A tile pops in when its verdict appears (the class is added by Elm
-         exactly then). The per-column delay gives Wordle's wave effect. */
+      .ptr:active {
+        transform: scale(0.92);
+      }
+      /* keyboard keys: verdict colors cross-fade after each guess
+         (declared after .ptr so its transition wins on elements with both) */
+      .ktrans {
+        transition: background-color 0.45s ease, color 0.45s ease,
+          transform 0.09s ease;
+      }
+      /* A just-typed letter pops in; only the freshly mounted node gets
+         the class change, so older letters stay still. */
       @keyframes pop {
         0% {
           transform: scale(1);
@@ -49,20 +59,53 @@
           transform: scale(1);
         }
       }
-      .pop {
-        animation: pop 0.18s ease-in-out both;
+      .typed {
+        animation: pop 0.16s ease-in-out both;
       }
-      .pop.d1 {
-        animation-delay: 0.07s;
+      /* A revealed tile flips over Wordle-style, in a per-column wave. */
+      @keyframes flipin {
+        0% {
+          transform: perspective(560px) rotateX(0deg);
+        }
+        50% {
+          transform: perspective(560px) rotateX(90deg);
+        }
+        80% {
+          transform: perspective(560px) rotateX(0deg) scale(1.06);
+        }
+        100% {
+          transform: perspective(560px) rotateX(0deg);
+        }
       }
-      .pop.d2 {
-        animation-delay: 0.14s;
+      .reveal {
+        animation: flipin 0.52s ease-in-out both;
       }
-      .pop.d3 {
-        animation-delay: 0.21s;
+      /* A white scrim keeps the tile looking empty until the wave reaches
+         it; its animation only runs the opacity down to 0. */
+      @keyframes scrimfade {
+        from {
+          opacity: 1;
+        }
+        to {
+          opacity: 0;
+        }
       }
-      .pop.d4 {
-        animation-delay: 0.28s;
+      .scrim {
+        animation: scrimfade 0.3s ease-out both;
+      }
+      /* shared wave delays; declared after the animation shorthands so
+         the delay they set is not reset by them */
+      .d1 {
+        animation-delay: 0.09s;
+      }
+      .d2 {
+        animation-delay: 0.18s;
+      }
+      .d3 {
+        animation-delay: 0.27s;
+      }
+      .d4 {
+        animation-delay: 0.36s;
       }
       /* The board shakes when a guess is refused. */
       @keyframes shake {
@@ -87,7 +130,7 @@
       .shake {
         animation: shake 0.5s ease-in-out both;
       }
-      /* Modals fade in with the panel rising a little. */
+      /* Modals fade in with the panel rising; closing plays it back. */
       @keyframes fade {
         from {
           opacity: 0;
@@ -98,6 +141,17 @@
       }
       .fade {
         animation: fade 0.18s ease-out both;
+      }
+      @keyframes fadeout {
+        from {
+          opacity: 1;
+        }
+        to {
+          opacity: 0;
+        }
+      }
+      .fade-out {
+        animation: fadeout 0.18s ease-in both;
       }
       @keyframes rise {
         from {
@@ -110,12 +164,142 @@
       .rise {
         animation: rise 0.22s ease-out both;
       }
+      @keyframes sink {
+        from {
+          transform: translateY(0);
+        }
+        to {
+          transform: translateY(30px);
+        }
+      }
+      .sink {
+        animation: sink 0.18s ease-in both;
+      }
+      /* The notice band pops up with a small overshoot. */
+      @keyframes toastin {
+        from {
+          transform: translateY(10px) scale(0.93);
+          opacity: 0;
+        }
+        to {
+          transform: translateY(0) scale(1);
+          opacity: 1;
+        }
+      }
+      .toastin {
+        animation: toastin 0.22s cubic-bezier(0.22, 1.2, 0.36, 1) both;
+      }
+      /* Switching days glides the board in from the side travelled. */
+      @keyframes slideL {
+        from {
+          transform: translateX(-46px);
+          opacity: 0.25;
+        }
+        to {
+          transform: translateX(0);
+          opacity: 1;
+        }
+      }
+      .slideL {
+        animation: slideL 0.34s ease-out both;
+      }
+      @keyframes slideR {
+        from {
+          transform: translateX(46px);
+          opacity: 0.25;
+        }
+        to {
+          transform: translateX(0);
+          opacity: 1;
+        }
+      }
+      .slideR {
+        animation: slideR 0.34s ease-out both;
+      }
+      /* Results sheet contents stagger in: headline zooms, stats and
+         distribution rise, then the bars grow. */
+      @keyframes bigin {
+        from {
+          transform: scale(0.86);
+          opacity: 0;
+        }
+        to {
+          transform: scale(1);
+          opacity: 1;
+        }
+      }
+      .bigin {
+        animation: bigin 0.3s cubic-bezier(0.22, 1.2, 0.36, 1) both;
+      }
+      .stag1 {
+        animation: rise 0.36s ease-out both;
+        animation-delay: 0.06s;
+      }
+      .stag2 {
+        animation: rise 0.36s ease-out both;
+        animation-delay: 0.16s;
+      }
+      @keyframes growx {
+        from {
+          transform: scaleX(0);
+        }
+        to {
+          transform: scaleX(1);
+        }
+      }
+      .bar {
+        transform-origin: left center;
+        animation: growx 0.5s cubic-bezier(0.16, 0.84, 0.44, 1) both;
+      }
+      @keyframes barfadein {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+      .barval {
+        animation: barfadein 0.22s ease-out both;
+      }
+      /* counts appear once their bar has grown (declared after .barval) */
+      .bv0 {
+        animation-delay: 0.3s;
+      }
+      .bv1 {
+        animation-delay: 0.38s;
+      }
+      .bv2 {
+        animation-delay: 0.46s;
+      }
+      .bv3 {
+        animation-delay: 0.54s;
+      }
+      .bv4 {
+        animation-delay: 0.62s;
+      }
+      .bv5 {
+        animation-delay: 0.7s;
+      }
       @media (prefers-reduced-motion: reduce) {
-        .pop,
+        .typed,
+        .reveal,
         .shake,
         .fade,
-        .rise {
+        .fade-out,
+        .rise,
+        .sink,
+        .toastin,
+        .slideL,
+        .slideR,
+        .bigin,
+        .bar,
+        .barval {
           animation: none;
+        }
+        /* without its fade animation the scrim must simply not exist */
+        .scrim {
+          display: none;
         }
       }
     </style>

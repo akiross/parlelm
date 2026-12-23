@@ -34,9 +34,13 @@ goal is to have in production version that can replace this (with changes in the
   touch them, and a day is scored at most once
 - **flip mode**: the ⇅ button moves the keyboard to the top of the screen for
   one-handed play (the setting is persisted too)
-- **polish**: tiles pop in with a wave when a verdict lands, the board shakes
-  on a refused guess, modals fade and rise, buttons show a pointer cursor;
-  all animations respect `prefers-reduced-motion`
+- **motion**: typed letters pop in; a confirmed guess flips over tile by
+  tile in a Wordle-style wave, each column revealing its verdict color as
+  it turns, and the results sheet slides up only after the wave has played
+  (1.1s); notices pop with a small bounce, modals fade/rise in and sink out,
+  refused guesses shake the board, the board glides sideways when changing
+  days, keyboard colors cross-fade and buttons compress on press; all of
+  it is disabled under `prefers-reduced-motion` (CSS in index.html)
 - invalid guesses get a notice ("«QQQQQ» non è nel vocabolario!") and keep
   your letters; input is locked once the game ends; a loss reveals the word
 

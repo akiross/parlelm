@@ -8,9 +8,11 @@ import Element.Background as Background
 import Element.Border as Border
 import Element.Events as Ev
 import Element.Font as Font
+import Element.Keyed as Keyed
 import Html.Attributes
 import Json.Decode as Decode
 import Json.Encode as Encode
+import Process
 import Task
 import Time exposing (Month(..))
 import Url exposing (Url)
@@ -70,6 +72,7 @@ type alias Model =
     , modal : Modal
     , stats : Stats
     , flip : Bool
+    , slide : Int
     , key : Nav.Key
     }
 
@@ -78,6 +81,7 @@ type Modal
     = NoModal
     | Rules
     | Results
+    | Closing Modal
 
 
 {-| Lifetime stats, persisted in localStorage (see tools notes in the
@@ -114,6 +118,7 @@ init viewport url key =
       , modal = NoModal
       , stats = statsZero
       , flip = False
+      , slide = 0
       , key = key
       }
       -- The deep-linked day can only be resolved once the clock arrives,
@@ -134,7 +139,9 @@ type Msg
     | GoToday
     | OpenRules
     | OpenResults
+    | ShowSheet
     | CloseModal
+    | ModalGone
     | ToggleFlip
     | Share
     | Shared String
@@ -149,13 +156,16 @@ update msg model =
     if model.modal /= NoModal then
         case msg of
             CloseModal ->
-                ( { model | modal = NoModal }, Cmd.none )
+                startClosing model
 
             OpenRules ->
                 ( { model | modal = Rules }, Cmd.none )
 
             OpenResults ->
                 ( { model | modal = Results }, Cmd.none )
+
+            ModalGone ->
+                ( finishClosing model, Cmd.none )
 
             Share ->
                 -- Allowed while the results sheet is open: its Condividi
@@ -213,17 +223,25 @@ update msg model =
                         played =
                             confirmGuess model
 
-                        -- Today's finished game pops the results sheet and
-                        -- counts in the lifetime stats; practice days stay
-                        -- local to the day (like Wordle's practice mode).
+                        -- Today's finished game counts in the lifetime
+                        -- stats and pops the results sheet once the reveal
+                        -- wave has played (Wordle lets the flip finish
+                        -- before the sheet covers the board); practice
+                        -- days stay local to the day.
                         ( final, cmd ) =
                             if isGameEnded played && model.dayOffset == 0 then
                                 let
                                     newStats =
                                         scoreGame played
+
+                                    newModel =
+                                        { played | stats = newStats }
                                 in
-                                ( { played | stats = newStats, modal = Results }
-                                , saveState (encodeState { played | stats = newStats })
+                                ( newModel
+                                , Cmd.batch
+                                    [ saveState (encodeState newModel)
+                                    , Task.perform (always ShowSheet) (Process.sleep 1100)
+                                    ]
                                 )
 
                             else
@@ -256,7 +274,7 @@ update msg model =
                             ( model, Cmd.none )
 
                         else
-                            ( shiftTo offset model |> (\mm -> { mm | deepLink = Nothing }), Cmd.none )
+                            ( shiftTo offset model |> (\mm -> { mm | deepLink = Nothing, slide = 0 }), Cmd.none )
 
                     Nothing ->
                         ( model, Cmd.none )
@@ -273,12 +291,15 @@ update msg model =
                     ( model, Cmd.none )
 
                 else
-                    ( shiftTo newOffset model |> (\mm -> { mm | deepLink = Nothing })
+                    ( shiftTo newOffset model
+                        |> (\mm -> { mm | deepLink = Nothing, slide = newOffset - model.dayOffset })
                     , Nav.pushUrl model.key (pathForOffset newOffset model.now)
                     )
 
             GoToday ->
-                ( shiftTo 0 model |> (\mm -> { mm | deepLink = Nothing }), Nav.pushUrl model.key "/" )
+                ( shiftTo 0 model |> (\mm -> { mm | deepLink = Nothing, slide = -model.dayOffset })
+                , Nav.pushUrl model.key "/"
+                )
 
             OpenRules ->
                 ( { model | modal = Rules }, Cmd.none )
@@ -286,8 +307,20 @@ update msg model =
             OpenResults ->
                 ( { model | modal = Results }, Cmd.none )
 
+            ShowSheet ->
+                -- Scheduled when today's game ends; skipped if the player
+                -- meanwhile opened some modal or moved to another day.
+                if isGameEnded model && model.modal == NoModal then
+                    ( { model | modal = Results }, Cmd.none )
+
+                else
+                    ( model, Cmd.none )
+
             CloseModal ->
-                ( { model | modal = NoModal }, Cmd.none )
+                startClosing model
+
+            ModalGone ->
+                ( finishClosing model, Cmd.none )
 
             ToggleFlip ->
                 ( { model | flip = not model.flip }, saveState (encodeState model) )
@@ -307,6 +340,35 @@ update msg model =
 
             NoOp ->
                 ( model, Cmd.none )
+
+
+{-| Begin the close animation: the modal stays mounted one more beat
+(CSS .fade-out/.sink) and ModalGone removes it after 200ms.
+-}
+startClosing : Model -> ( Model, Cmd Msg )
+startClosing model =
+    case model.modal of
+        NoModal ->
+            ( model, Cmd.none )
+
+        Closing _ ->
+            ( model, Cmd.none )
+
+        m ->
+            ( { model | modal = Closing m }, Task.perform (always ModalGone) (Process.sleep 200) )
+
+
+{-| Remove a closing modal; a stray ModalGone (e.g. the timer fired while a
+new modal was opened) must not close anything else.
+-}
+finishClosing : Model -> Model
+finishClosing model =
+    case model.modal of
+        Closing _ ->
+            { model | modal = NoModal }
+
+        _ ->
+            model
 
 
 sharedResult : String -> Model -> Model
@@ -1194,19 +1256,26 @@ viewToast model m =
 
     else
         row [ spacing 10 ]
-            [ el
+            [ -- keyed by its text: a new message replaces the node, so the
+              -- .toastin pop-in plays again for every notice
+              Keyed.el
                 [ centerY
-                , Font.center
-                , Font.color colorWhite
-                , Font.size size
-                , Font.bold
-                , Background.color colorPanel
-                , Border.rounded 8
-                , Border.color colorDim
-                , Border.width 1
-                , paddingXY 10 4
+                , htmlAttribute (Html.Attributes.class "toastin")
                 ]
-                (text txt)
+                ( "toast-" ++ txt
+                , el
+                    [ Font.center
+                    , Font.color colorWhite
+                    , Font.size size
+                    , Font.bold
+                    , Background.color colorPanel
+                    , Border.rounded 8
+                    , Border.color colorDim
+                    , Border.width 1
+                    , paddingXY 10 4
+                    ]
+                    (text txt)
+                )
             , if isGameEnded model then
                 viewShareButton size
 
@@ -1261,15 +1330,39 @@ viewModal model =
         NoModal ->
             Element.none
 
+        Closing NoModal ->
+            Element.none
+
+        Closing (Closing _) ->
+            Element.none
+
+        Closing inner ->
+            modalShell True (modalBody inner model)
+
         Rules ->
-            viewModalShell model rulesContent
+            modalShell False (modalBody Rules model)
 
         Results ->
-            viewModalShell model (resultsContent model)
+            modalShell False (modalBody Results model)
 
 
-viewModalShell : Model -> List (Element Msg) -> Element Msg
-viewModalShell model content =
+{-| The panel content of each modal, shared by the open and closing states.
+-}
+modalBody : Modal -> Model -> List (Element Msg)
+modalBody modal model =
+    case modal of
+        Rules ->
+            rulesContent
+
+        Results ->
+            resultsContent model
+
+        _ ->
+            []
+
+
+modalShell : Bool -> List (Element Msg) -> Element Msg
+modalShell closing content =
     -- The dark strips above and below the panel tap away the modal; the
     -- panel itself carries no close handler, so clicks inside it cannot
     -- bubble to a close target (elm-ui 1.1.8 events have no
@@ -1278,7 +1371,7 @@ viewModalShell model content =
         [ width fill
         , height fill
         , Background.color (Element.rgba 0 0 0 0.72)
-        , htmlAttribute (Html.Attributes.class "fade")
+        , htmlAttribute (Html.Attributes.class (if closing then "fade-out" else "fade"))
         ]
         (column [ width fill, height fill ]
             [ el [ width fill, height (fillPortion 2), Ev.onClick CloseModal ] Element.none
@@ -1291,7 +1384,7 @@ viewModalShell model content =
                 , Border.color colorDim
                 , Border.width 1
                 , Font.color colorWhite
-                , htmlAttribute (Html.Attributes.class "rise")
+                , htmlAttribute (Html.Attributes.class (if closing then "sink" else "rise"))
                 ]
                 (column [ width fill, spacing 10 ] content)
             , el [ width fill, height (fillPortion 3), Ev.onClick CloseModal ] Element.none
@@ -1355,10 +1448,10 @@ resultsContent model =
                 flow ("La partita è in corso — " ++ String.fromInt (List.length model.guesses) ++ "/6 tentativi usati.")
 
             else if isGameWon model then
-                el [ width fill, Font.size 22, Font.bold ] (text ("YAY 🎉  " ++ String.fromInt (List.length model.guesses) ++ "/6"))
+                el [ width fill, Font.size 22, Font.bold, htmlAttribute (Html.Attributes.class "bigin") ] (text ("YAY 🎉  " ++ String.fromInt (List.length model.guesses) ++ "/6"))
 
             else
-                el [ width fill, Font.size 22, Font.bold ] (text "Oh noes 🥺")
+                el [ width fill, Font.size 22, Font.bold, htmlAttribute (Html.Attributes.class "bigin") ] (text "Oh noes 🥺")
 
         statsBlock =
             if not today then
@@ -1417,7 +1510,7 @@ resultsContent model =
 
 viewStats : Stats -> Element Msg
 viewStats s =
-    column [ width fill, spacing 8 ]
+    column [ width fill, spacing 8, htmlAttribute (Html.Attributes.class "stag1") ]
         [ row [ width fill ]
             [ statCell s.played "Partite"
             , statCell (percentWon s) "Vittorie %"
@@ -1466,6 +1559,11 @@ viewDistribution model =
 
                 barW =
                     24 + (110 * count) // max 1 maxd
+
+                -- the row's index drives the stagger: bars grow one under
+                -- the other, then their counts fade in (CSS .dN/.bvN)
+                idx =
+                    String.fromInt i
             in
             row [ spacing 6, width fill ]
                 [ el [ Font.size 12, Font.color colorGray ] (text (String.fromInt (i + 1)))
@@ -1474,13 +1572,17 @@ viewDistribution model =
                     , height (px 18)
                     , Background.color (if isHi then colorAkiBlue else colorDim)
                     , Border.rounded 4
+                    , htmlAttribute (Html.Attributes.classList [ ( "bar", True ), ( "d" ++ idx, True ) ])
                     ]
-                    (el [ alignRight, centerY, Font.size 12, Font.color colorWhite, paddingXY 4 0 ]
+                    (el
+                        [ alignRight, centerY, Font.size 12, Font.color colorWhite, paddingXY 4 0
+                        , htmlAttribute (Html.Attributes.class ("barval bv" ++ idx))
+                        ]
                         (text (String.fromInt count))
                     )
                 ]
     in
-    column [ width fill, spacing 3 ]
+    column [ width fill, spacing 3, htmlAttribute (Html.Attributes.class "stag2") ]
         [ el [ Font.size 13, Font.bold ] (text "Distribuzione dei tentativi")
         , column [ spacing 3 ] (List.indexedMap bar model.stats.dist)
         ]
@@ -1558,10 +1660,29 @@ getWords model =
 
 viewGridArea : Model -> Metrics -> Element Msg
 viewGridArea model m =
-    el ([ bgDarkGray, width fill, height fill ] ++ badGuessShake model)
-        (column [ centerX, centerY, spacing m.tileGap ]
-            (List.map (viewTileRow m) (getWords model))
+    -- Keyed by the day: switching days rebuilds this node, and the
+    -- directional .slideL/.slideR class makes the board glide in from the
+    -- side one moved through.
+    Keyed.el
+        ([ bgDarkGray, width fill, height fill ] ++ daySlide model.slide)
+        ( "day-" ++ toUtcDate model.timestamp
+        , el ([ width fill, height fill ] ++ badGuessShake model)
+            (column [ centerX, centerY, spacing m.tileGap ]
+                (List.map (viewTileRow m) (getWords model))
+            )
         )
+
+
+daySlide : Int -> List (Attribute Msg)
+daySlide slide =
+    if slide < 0 then
+        [ htmlAttribute (Html.Attributes.class "slideL") ]
+
+    else if slide > 0 then
+        [ htmlAttribute (Html.Attributes.class "slideR") ]
+
+    else
+        []
 
 
 {-| When a guess is refused the whole board shakes, Wordle-style: the CSS
@@ -1685,23 +1806,55 @@ viewTile m col tile =
         , Border.rounded 6
         , tileBgColor tile
         ]
-            ++ popClass tile col
+            ++ tileAnim m tile col
         )
         (viewTileChar m tile)
 
 
-{-| Tiles that get a verdict pop in, with a small wave delay per column
-(CSS in static/index.html): the animation restarts whenever the `pop`
-class appears on the node.
+{-| CSS animation hooks (see static/index.html):
+- a letter that has just been typed pops (`.typed`); the older letters of
+  the guess keep the class, so only the freshly mounted node animates
+- a tile whose verdict landed flips in (`.reveal`) with a per-column wave
+  delay (`.dN`); a white scrim (`.scrim`, faded out by its own animation)
+  covers the verdict color until the wave reaches that column, so the
+  colors seem to spread across the row
 -}
-popClass : Tile -> Int -> List (Attribute Msg)
-popClass tile col =
+tileAnim : Metrics -> Tile -> Int -> List (Attribute Msg)
+tileAnim m tile col =
     case tile of
         FilledTile _ ->
-            [ htmlAttribute (Html.Attributes.classList [ ( "pop", True ), ( "d" ++ String.fromInt col, True ) ]) ]
+            [ htmlAttribute (Html.Attributes.classList [ ( "reveal", True ), ( "d" ++ String.fromInt col, True ) ])
+            , inFront (tileScrim m col)
+            ]
 
-        _ ->
+        UncheckedTile _ ->
+            [ htmlAttribute (Html.Attributes.class "typed") ]
+
+        EmptyTile ->
             []
+
+
+{-| Opaque cover matching the empty-tile look, animated to transparency.
+It is drawn a couple of pixels larger than the tile so it also hides the
+verdict border until the wave reaches this column.
+-}
+tileScrim : Metrics -> Int -> Element Msg
+tileScrim m col =
+    el
+        [ width (px (m.tile + 6))
+        , height (px (m.tile + 6))
+        , Background.color colorWhite
+        , Border.color colorGray
+        , Border.width 2
+        , Border.rounded 8
+        -- the inFront wrapper sits inside the tile's 2px border and is a
+        -- plain flex box: without these the oversized scrim would be
+        -- shrunk to fit and still leave the tile border peeking out
+        , htmlAttribute (Html.Attributes.style "flex-shrink" "0")
+        , htmlAttribute (Html.Attributes.style "margin" "-3px")
+        , htmlAttribute (Html.Attributes.classList [ ( "scrim", True ), ( "d" ++ String.fromInt col, True ) ])
+        ]
+        Element.none
 
 
 viewTileChar : Metrics -> Tile -> Element Msg
@@ -1888,7 +2041,7 @@ viewMakeButton model m k =
         , height (px m.keyH)
         , Font.size m.keyFont
         , Border.rounded 6
-        , htmlAttribute (Html.Attributes.class "ptr")
+        , htmlAttribute (Html.Attributes.classList [ ( "ptr", True ), ( "ktrans", True ) ])
         , Ev.onClick (viewKeyEvent k)
         ]
         (el [ centerX, centerY ] (text (viewKeyString k)))
