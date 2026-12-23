@@ -1419,16 +1419,21 @@ modalShell closing content =
 modalTitle : String -> Element Msg
 modalTitle t =
     row [ width fill ]
-        [ el [ Font.size 20, Font.bold ] (text t)
+        [ el
+            [ Font.size 24
+            , Font.bold
+            , htmlAttribute (Html.Attributes.style "letter-spacing" "0.05em")
+            ]
+            (text t)
         , el
             [ alignRight
-            , width (px 30)
-            , height (px 30)
+            , width (px 32)
+            , height (px 32)
             , centerY
             , Background.color controlBg
             , Border.width 1
             , Border.color headerEdge
-            , Border.rounded 8
+            , Border.rounded 9
             , Font.color colorWhite
             , Font.size 14
             , uiBtn
@@ -1481,15 +1486,33 @@ resultsContent model =
         today =
             model.dayOffset == 0
 
+        -- hero line: the outcome dominates, with the attempts shown as a
+        -- cyan pill (win) or the revealed word (loss)
         outcome =
             if not ended then
                 flow ("La partita è in corso — " ++ String.fromInt (List.length model.guesses) ++ "/6 tentativi usati.")
 
             else if isGameWon model then
-                el [ width fill, Font.size 22, Font.bold, htmlAttribute (Html.Attributes.class "bigin") ] (text ("YAY 🎉  " ++ String.fromInt (List.length model.guesses) ++ "/6"))
+                row [ width fill, spacing 10, htmlAttribute (Html.Attributes.class "bigin") ]
+                    [ el [ Font.size 28, Font.bold, centerY ] (text "YAY 🎉")
+                    , el
+                        [ centerY
+                        , Background.color colorCyan
+                        , Font.color colorBlack
+                        , Font.bold
+                        , Font.size 15
+                        , Border.rounded 6
+                        , paddingXY 8 3
+                        ]
+                        (text (String.fromInt (List.length model.guesses) ++ "/6"))
+                    ]
 
             else
-                el [ width fill, Font.size 22, Font.bold, htmlAttribute (Html.Attributes.class "bigin") ] (text "Oh noes 🥺")
+                row [ width fill, spacing 10, htmlAttribute (Html.Attributes.class "bigin") ]
+                    [ el [ Font.size 28, Font.bold, centerY ] (text "Oh noes 🥺")
+                    , el [ centerY, Font.size 14, Font.color colorGray ]
+                        (text ("la parola: " ++ String.toUpper (String.fromList model.solution)))
+                    ]
 
         statsBlock =
             if not today then
@@ -1501,19 +1524,31 @@ resultsContent model =
             else
                 viewStats model.stats
 
+        statsShown =
+            today && model.stats.played > 0
+
         distribution =
-            if not today || model.stats.played == 0 then
+            if not statsShown then
                 Element.none
 
             else
                 viewDistribution model
+
+        -- hairline between the lifetime stats and their distribution
+        statsDivider =
+            if statsShown then
+                el [ width fill, height (px 1), Background.color headerEdge ] Element.none
+
+            else
+                Element.none
 
         practiceNote =
             if today then
                 Element.none
 
             else
-                flow ("Modalità pratica — " ++ toUtcDate model.timestamp ++ ". Questa partita non conta nelle statistiche.")
+                paragraph [ width fill, Font.size 13, Font.color colorGray ]
+                    [ text ("Modalità pratica — " ++ toUtcDate model.timestamp ++ ". Questa partita non conta nelle statistiche.") ]
 
         shareRow =
             row [ width fill, spacing 10 ]
@@ -1522,7 +1557,7 @@ resultsContent model =
 
                   else
                     text ""
-                , el [ centerY, Font.size 13, Font.color colorGray ]
+                , el [ centerY, Font.size 12, Font.color colorGray ]
                     (text (if today then nextWordText model.clock else ""))
                 ]
 
@@ -1540,6 +1575,7 @@ resultsContent model =
     , practiceNote
     , outcome
     , statsBlock
+    , statsDivider
     , distribution
     , shareRow
     , shareNote
@@ -1561,9 +1597,9 @@ viewStats s =
 statCell : Int -> String -> Element Msg
 statCell value label =
     el [ width (fillPortion 1) ]
-        (column [ centerX, spacing 2 ]
-            [ el [ Font.size 20, Font.bold ] (text (String.fromInt value))
-            , el [ Font.size 11, Font.color colorGray ] (text label)
+        (column [ centerX, spacing 4 ]
+            [ el [ Font.size 26, Font.bold ] (text (String.fromInt value))
+            , el [ Font.size 12, Font.color colorGray ] (text label)
             ]
         )
 
@@ -1607,7 +1643,7 @@ viewDistribution model =
                 [ el [ Font.size 12, Font.color colorGray ] (text (String.fromInt (i + 1)))
                 , el
                     [ width (px barW)
-                    , height (px 18)
+                    , height (px 20)
                     , Background.color (if isHi then colorCyan else colorDim)
                     , Border.rounded 4
                     , htmlAttribute (Html.Attributes.classList [ ( "bar", True ), ( "d" ++ idx, True ) ])
@@ -1620,8 +1656,8 @@ viewDistribution model =
                     )
                 ]
     in
-    column [ width fill, spacing 3, htmlAttribute (Html.Attributes.class "stag2") ]
-        [ el [ Font.size 13, Font.bold ] (text "Distribuzione dei tentativi")
+    column [ width fill, spacing 4, htmlAttribute (Html.Attributes.class "stag2") ]
+        [ el [ Font.size 14, Font.bold ] (text "Distribuzione dei tentativi")
         , column [ spacing 3 ] (List.indexedMap bar model.stats.dist)
         ]
 
