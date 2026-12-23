@@ -1,30 +1,38 @@
 module Main exposing (main)
 
-import Array exposing (Array)
 import Browser
 import Browser.Events
+import Browser.Navigation as Nav
 import Element exposing (..)
 import Element.Background as Background
 import Element.Border as Border
 import Element.Events as Ev
 import Element.Font as Font
-import Html exposing (Html)
-import Html.Events
 import Json.Decode as Decode
-import Parole
 import Task
 import Time exposing (Month(..))
+import Url
 import Validate exposing (daysSinceStart, getSecretWord, isParola)
-import Word exposing (..)
+import Word exposing (MatchedChar(..), rematch)
 
 
 main =
-    Browser.element
+    Browser.application
         { init = init
         , update = update
         , view = view
         , subscriptions = subscriptions
+        , onUrlChange = \_ -> NoOp
+        , onUrlRequest = \_ -> NoOp
         }
+
+
+
+--- MODEL
+
+
+type alias Viewport =
+    { width : Int, height : Int }
 
 
 type alias Model =
@@ -32,15 +40,21 @@ type alias Model =
     , current : List Char
     , solution : List Char
     , timestamp : Time.Posix
+    , viewport : Viewport
+    , notice : String
     }
 
 
-init : () -> ( Model, Cmd Msg )
-init _ =
+-- The viewport is injected as init flags by static/index.html (the canonical
+-- elm-ui way to get the window size); later changes arrive via onResize.
+init : Viewport -> Url.Url -> Nav.Key -> ( Model, Cmd Msg )
+init viewport _ _ =
     ( { guesses = []
       , current = []
       , solution = [ 'A', 'M', 'I', 'C', 'Y' ]
       , timestamp = Time.millisToPosix 0
+      , viewport = viewport
+      , notice = ""
       }
     , Task.perform QueryTime Time.now
     )
@@ -51,6 +65,12 @@ type Msg
     | Backspace
     | Confirm
     | QueryTime Time.Posix
+    | ViewportResized Int Int
+    | NoOp
+
+
+
+--- UPDATE
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
@@ -64,34 +84,49 @@ update msg model =
     in
     ( case msg of
         KeyPressed c ->
-            -- Add to the current solution as long as it's shorter than 5,
-            -- then just ignore letters
-            if currentGuessLen < 5 then
-                Debug.log "Pressed" { model | current = model.current ++ [ Char.toUpper c ] }
+            -- Add to the current guess as long as the game is running and the
+            -- guess is shorter than 5, then just ignore letters
+            if isGameEnded model || currentGuessLen >= 5 then
+                model
 
             else
-                model
+                { model | current = model.current ++ [ Char.toUpper c ], notice = "" }
 
         Confirm ->
-            -- Confirmation can happen only if guess has length 5
-            if currentGuessLen < 5 then
+            -- Confirmation can happen only while the game runs and the guess
+            -- has length 5. Bad guesses get a notice instead of being silently
+            -- dropped.
+            if isGameEnded model then
                 model
 
+            else if currentGuessLen < 5 then
+                { model | notice = "Servono 5 lettere!" }
+
             else if not (isParola currentGuess) then
-                model
+                { model | notice = "«" ++ currentGuess ++ "» non è nel vocabolario!" }
 
             else
                 confirmGuess model
 
         Backspace ->
-            -- Remove last character from current, as long as it's not empty
-            Debug.log "Chomped" { model | current = List.take (currentGuessLen - 1) model.current }
+            -- Remove last character from current, as long as the game runs
+            if isGameEnded model then
+                model
+
+            else
+                { model | current = List.take (currentGuessLen - 1) model.current, notice = "" }
 
         QueryTime t ->
             { model
                 | timestamp = t
                 , solution = String.toList (getSecretWord t)
             }
+
+        ViewportResized width height ->
+            { model | viewport = Viewport width height }
+
+        NoOp ->
+            model
     , Cmd.none
     )
 
@@ -102,7 +137,7 @@ confirmGuess model =
         matched =
             rematch model.current model.solution
     in
-    { model | current = [], guesses = model.guesses ++ [ matched ] }
+    { model | current = [], guesses = model.guesses ++ [ matched ], notice = "" }
 
 
 
@@ -110,13 +145,17 @@ confirmGuess model =
 
 
 subscriptions : Model -> Sub Msg
-subscriptions m =
+subscriptions _ =
     -- Let's decode the `key` field as a string, then try to decode
     -- the string and see if it is a valid character: if the character is invalid,
     -- the decoding should fail and no message shall be send: only Enter,
     -- Backspace and letters are valid.
-    Browser.Events.onKeyDown
-        (Decode.andThen decodeKey (Decode.field "key" Decode.string))
+    -- onResize keeps the layout in sync with mobile browsers that shrink the
+    -- viewport when the URL bar shows or hides.
+    Sub.batch
+        [ Browser.Events.onKeyDown (Decode.andThen decodeKey (Decode.field "key" Decode.string))
+        , Browser.Events.onResize ViewportResized
+        ]
 
 
 
@@ -147,12 +186,13 @@ decodeKey str =
 
 
 
---- VIEW
+--- GAME STATE
 
 
+isGameEnded : Model -> Bool
 isGameEnded model =
     -- All guesses or a guess is all green
-    isGameWon model || (List.length model.guesses == 6)
+    isGameWon model || (List.length model.guesses >= 6)
 
 
 isGuessCorrect : List MatchedChar -> Bool
@@ -169,65 +209,166 @@ isGuessCorrect guess =
     List.all isMatchExact guess
 
 
+isGameWon : Model -> Bool
 isGameWon model =
     -- One guess is all green
     List.any isGuessCorrect model.guesses
 
 
-view : Model -> Html Msg
+
+--- LAYOUT METRICS
+-- The layout is computed from the viewport so that the board and the keyboard
+-- always fit on a phone screen without scrolling. All sizes are in px.
+
+
+type alias Metrics =
+    { pad : Int
+    , tile : Int
+    , tileGap : Int
+    , tileFont : Int
+    , headerH : Int
+    , headerFont : Int
+    , noticeH : Int
+    , noticeFont : Int
+    , keyW : Int
+    , keyH : Int
+    , keyGap : Int
+    , keyFont : Int
+    , wideW : Int
+    , keyboardHeight : Int
+    }
+
+
+clampInt : Int -> Int -> Int -> Int
+clampInt lo hi v =
+    max lo (min hi v)
+
+
+metrics : Viewport -> Metrics
+metrics vp =
+    let
+        pad =
+            if vp.width < 360 then
+                6
+
+            else
+                10
+
+        tileGap =
+            if vp.width < 360 then
+                4
+
+            else
+                6
+
+        keyGap =
+            if vp.width < 360 then
+                3
+
+            else
+                5
+
+        -- Ten normal keys per row must fit horizontally
+        keyW =
+            clampInt 24 46 ((min vp.width 560 - 2 * pad - 9 * keyGap) // 10)
+
+        -- The keyboard must also fit vertically: on short (landscape)
+        -- viewports shrink the keys by height
+        keyH =
+            clampInt 30 58 (min (keyW + 12) (vp.height // 11))
+
+        keyboardH =
+            3 * keyH + 2 * keyGap + 2 * pad
+
+        headerH =
+            clampInt 20 28 (vp.height // 25)
+
+        noticeH =
+            clampInt 26 44 (vp.height // 16)
+
+        -- Whatever is left of the viewport height goes to the board, which
+        -- must host 6 rows of square tiles
+        boardAvailH =
+            vp.height - headerH - noticeH - keyboardH - 2 * pad
+
+        tileFromH =
+            (boardAvailH - 5 * tileGap) // 6
+
+        tileFromW =
+            (min vp.width 480 - 2 * pad - 4 * tileGap) // 5
+
+        tile =
+            clampInt 20 68 (min tileFromH tileFromW)
+    in
+    { pad = pad
+    , tile = tile
+    , tileGap = tileGap
+    , tileFont = clampInt 12 40 (tile * 5 // 9)
+    , headerH = headerH
+    , headerFont = clampInt 11 16 (headerH * 3 // 5)
+    , noticeH = noticeH
+    , noticeFont = clampInt 14 22 (noticeH * 3 // 5)
+    , keyW = keyW
+    , keyH = keyH
+    , keyGap = keyGap
+    , keyFont = clampInt 12 20 (keyH * 2 // 5)
+    , wideW = keyW * 3 // 2
+    , keyboardHeight = keyboardH
+    }
+
+
+
+--- VIEW
+
+
+view : Model -> Browser.Document Msg
 view model =
-    layout [ width fill, height fill, bgDarkGray ]
-        (column [ width (fill |> maximum 500), height fill, centerX, bgCyan ]
-            [ viewHeader model
-            , viewGridArea model
-            , viewEndGame model
-            , viewKeyboardArea model
-            ]
-        )
+    { title = "Parolelm"
+    , body =
+        [ layoutWith { options = [] }
+            [ width fill, height fill, bgDarkGray ]
+            (viewApp model)
+        ]
+    }
 
 
-viewHeader model =
+viewApp : Model -> Element Msg
+viewApp model =
+    let
+        m =
+            metrics model.viewport
+    in
+    column [ width fill, height fill ]
+        [ viewHeader model m
+        , viewGridArea model m
+        , viewNoticeArea model m
+        , viewKeyboardArea model m
+        ]
+
+
+viewHeader : Model -> Metrics -> Element Msg
+viewHeader model m =
     row
         [ width fill
+        , height (px m.headerH)
         , bgDarkGray
+        , Font.color colorWhite
+        , Font.size m.headerFont
         ]
-        [ viewHeaderBurger model
-        , viewHeaderDate model
-        , viewHeaderTime model
+        [ el [ width (fillPortion 1) ]
+            (text ("N. " ++ String.fromInt (daysSinceStart model.timestamp)))
+        , el [ width (fillPortion 1) ] (el [ centerX ] (text (toUtcDate model.timestamp)))
+        , el [ width (fillPortion 1) ] (el [ alignRight ] (text (toUtcTime model.timestamp)))
         ]
-
-
-viewHeaderBurger model =
-    el [ alignLeft, Font.color colorWhite ]
-        (text <|
-            String.fromInt <|
-                daysSinceStart model.timestamp
-        )
-
-
-viewHeaderDate model =
-    let
-        date =
-            model.timestamp
-    in
-    el [ centerX, Font.color colorWhite ] (text <| toUtcDate date)
-
-
-viewHeaderTime model =
-    let
-        date =
-            model.timestamp
-    in
-    el [ alignRight, Font.color colorWhite ] (text <| toUtcTime date)
 
 
 toUtcTime : Time.Posix -> String
 toUtcTime time =
     String.fromInt (Time.toHour Time.utc time)
         ++ ":"
-        ++ String.fromInt (Time.toMinute Time.utc time)
+        ++ pad2 (Time.toMinute Time.utc time)
         ++ ":"
-        ++ String.fromInt (Time.toSecond Time.utc time)
+        ++ pad2 (Time.toSecond Time.utc time)
         ++ " (UTC)"
 
 
@@ -237,7 +378,16 @@ toUtcDate time =
         ++ "-"
         ++ toMonthNumber (Time.toMonth Time.utc time)
         ++ "-"
-        ++ String.fromInt (Time.toDay Time.utc time)
+        ++ pad2 (Time.toDay Time.utc time)
+
+
+pad2 : Int -> String
+pad2 n =
+    if n < 10 then
+        "0" ++ String.fromInt n
+
+    else
+        String.fromInt n
 
 
 toMonthNumber : Time.Month -> String
@@ -281,7 +431,60 @@ toMonthNumber month =
 
 
 
--- A tile in the game, it can be empty or contains a matched char
+--- NOTICE BAND (end-game message or bad-guess notice)
+
+
+viewNoticeArea : Model -> Metrics -> Element Msg
+viewNoticeArea model m =
+    let
+        txt =
+            noticeText model
+
+        -- Shrink the font for long sentences so the message still fits on
+        -- one line on a narrow phone; wrapping is the fallback.
+        availW =
+            model.viewport.width - 2 * m.pad
+
+        fitFont =
+            (availW * 100) // (62 * max 1 (String.length txt))
+
+        size =
+            clampInt 12 m.noticeFont (min m.noticeFont fitFont)
+    in
+    el
+        [ width fill
+        , height (px m.noticeH)
+        , bgDarkGray
+        ]
+        (el
+            [ width fill
+            , centerX
+            , centerY
+            , paddingXY m.pad 0
+            , Font.center
+            , Font.color colorWhite
+            , Font.size size
+            , Font.bold
+            ]
+            (text txt)
+        )
+
+
+noticeText : Model -> String
+noticeText model =
+    if isGameWon model then
+        "YAY 🎉"
+
+    else if isGameEnded model then
+        -- Reveal the word of the day on a loss: it is public anyway tomorrow
+        "Oh noes 🥺 — la parola era " ++ String.fromList model.solution
+
+    else
+        model.notice
+
+
+
+--- BOARD
 
 
 type Tile
@@ -290,17 +493,9 @@ type Tile
     | UncheckedTile Char
 
 
-viewGridArea : Model -> Element Msg
-viewGridArea model =
-    el [ bgDarkGray, width fill, height (fillPortion 8) ] (viewGrid model)
-
-
-emptyTile =
-    EmptyTile
-
-
+emptyWord : List Tile
 emptyWord =
-    List.repeat 5 emptyTile
+    List.repeat 5 EmptyTile
 
 
 
@@ -343,21 +538,23 @@ getWords model =
         (tiledGuesses ++ [ paddedCurrent ])
 
 
-viewGrid : Model -> Element Msg
-viewGrid model =
-    -- column [ centerX, centerY, spacing 5 ] (List.map viewTileRow (getWords model))
-    column [ centerX, centerY, spacing 5 ]
-        (List.map viewTileRow (getWords model))
+viewGridArea : Model -> Metrics -> Element Msg
+viewGridArea model m =
+    el [ bgDarkGray, width fill, height fill ]
+        (column [ centerX, centerY, spacing m.tileGap ]
+            (List.map (viewTileRow m) (getWords model))
+        )
 
 
-viewTileRow : List Tile -> Element Msg
-viewTileRow word =
-    row [ spacing 5 ]
-        (List.map viewTile
+viewTileRow : Metrics -> List Tile -> Element Msg
+viewTileRow m word =
+    row [ spacing m.tileGap ]
+        (List.map (viewTile m)
             (padRightTake 5 EmptyTile word)
         )
 
 
+tileBgColor : Tile -> Attribute msg
 tileBgColor tile =
     case tile of
         EmptyTile ->
@@ -369,10 +566,10 @@ tileBgColor tile =
                     bgDarkGray
 
                 Exact _ ->
-                    bgGreen
+                    bgExact
 
                 Present _ ->
-                    bgYellow
+                    bgPresent
 
                 Unknown _ ->
                     bgGray
@@ -437,32 +634,30 @@ tileChar match =
             c
 
 
-viewTile : Tile -> Element Msg
-viewTile tile =
+viewTile : Metrics -> Tile -> Element Msg
+viewTile m tile =
     el
-        [ width (px 62)
+        [ width (px m.tile)
+        , height (px m.tile)
         , Border.color (tileBorderColor tile)
         , Border.width 2
-        , height (px 62)
-        , centerX
-        , centerY
         , tileBgColor tile
         ]
-        (viewTileChar tile)
+        (viewTileChar m tile)
 
 
-viewTileChar : Tile -> Element Msg
-viewTileChar tile =
+viewTileChar : Metrics -> Tile -> Element Msg
+viewTileChar m tile =
     case tile of
         EmptyTile ->
-            el [ centerX, centerY ] (text (String.fromChar ' '))
+            el [] none
 
         FilledTile match ->
             el
                 [ centerX
                 , centerY
                 , Font.color (tileFontColor match)
-                , Font.size 32
+                , Font.size m.tileFont
                 , Font.bold
                 ]
                 (text (String.fromChar (tileChar match)))
@@ -471,9 +666,8 @@ viewTileChar tile =
             el
                 [ centerX
                 , centerY
-
-                -- , Font.color (tileFontColor match)
-                , Font.size 32
+                , Font.color colorBlack
+                , Font.size m.tileFont
                 , Font.bold
                 ]
                 (text (String.fromChar ch))
@@ -489,29 +683,31 @@ type Keyboard
     | KeyEnter
 
 
-viewKeyboardArea : Model -> Element Msg
-viewKeyboardArea model =
-    el [ bgDarkGray, width fill, height (fillPortion 4) ] (viewKeyboard model)
+viewKeyboardArea : Model -> Metrics -> Element Msg
+viewKeyboardArea model m =
+    el [ bgDarkGray, width fill, height (px m.keyboardHeight) ] (viewKeyboard model m)
 
 
-viewKeyboard : Model -> Element Msg
-viewKeyboard model =
-    column [ centerX, centerY, spacing 5 ]
-        [ viewKeyboardRow model (List.map Key (String.toList "QWERTYUIOP"))
-        , viewKeyboardRow model (List.map Key (String.toList "ASDFGHJKL"))
-        , viewKeyboardRow model ((KeyEnter :: List.map Key (String.toList "ZXCVBNM")) ++ [ KeyBackspace ])
+viewKeyboard : Model -> Metrics -> Element Msg
+viewKeyboard model m =
+    column [ centerX, centerY, spacing m.keyGap ]
+        [ viewKeyboardRow model m (List.map Key (String.toList "QWERTYUIOP"))
+        , viewKeyboardRow model m (List.map Key (String.toList "ASDFGHJKL"))
+        , viewKeyboardRow model m ((KeyEnter :: List.map Key (String.toList "ZXCVBNM")) ++ [ KeyBackspace ])
         ]
 
 
-viewKeyWidth k =
+viewKeyWidth : Metrics -> Keyboard -> Int
+viewKeyWidth m k =
     case k of
         Key _ ->
-            43
+            m.keyW
 
         _ ->
-            65
+            m.wideW
 
 
+viewKeyString : Keyboard -> String
 viewKeyString k =
     case k of
         Key c ->
@@ -521,19 +717,20 @@ viewKeyString k =
             "INVIO"
 
         KeyBackspace ->
-            "<-"
+            "⌫"
 
 
+viewKeyEvent : Keyboard -> Msg
 viewKeyEvent k =
     case k of
         Key c ->
-            Ev.onClick (KeyPressed c)
+            KeyPressed c
 
         KeyBackspace ->
-            Ev.onClick Backspace
+            Backspace
 
         KeyEnter ->
-            Ev.onClick Confirm
+            Confirm
 
 
 bestLetterColor : Model -> Char -> MatchedChar
@@ -585,26 +782,19 @@ bestLetterColor model char =
                 Unknown c ->
                     -- Cannot improve with no information
                     st
-
-        -- Initially, we say that char is unknown
-        initialState =
-            Unknown char
     in
-    List.foldl improve initialState (List.concat model.guesses)
+    List.foldl improve (Unknown char) (List.concat model.guesses)
 
 
 
 -- Returns the color of a keyboard button depending on matching of past guesses
 
 
-buttonColor : Model -> Keyboard -> Attr d m
+buttonColor : Model -> Keyboard -> Attribute msg
 buttonColor model k =
-    -- TODO the color is the "best" match found so far for a letter: if C is
-    -- Present in the first guess (yellow) and Exact in the second guess (green)
-    -- the C key should be colored green.
     case k of
         Key ch ->
-            tileBgColor (FilledTile (bestLetterColor model (Debug.log "check color del bottone" ch)))
+            tileBgColor (FilledTile (bestLetterColor model ch))
 
         KeyBackspace ->
             bgSpecialKey
@@ -617,7 +807,7 @@ buttonFontColor : Model -> Keyboard -> Color
 buttonFontColor model k =
     case k of
         Key ch ->
-            tileFontColor (bestLetterColor model (Debug.log "check color del bottone" ch))
+            tileFontColor (bestLetterColor model ch)
 
         KeyBackspace ->
             colorWhite
@@ -631,56 +821,27 @@ buttonFontColor model k =
 -- depending on the current guesses.
 
 
-viewMakeButton : Model -> Keyboard -> Element Msg
-viewMakeButton model k =
+viewMakeButton : Model -> Metrics -> Keyboard -> Element Msg
+viewMakeButton model m k =
     el
         [ buttonColor model k
         , Font.color (buttonFontColor model k)
-        , height (px 58)
-        , width (px (viewKeyWidth k))
-        , viewKeyEvent k
+        , width (px (viewKeyWidth m k))
+        , height (px m.keyH)
+        , Font.size m.keyFont
+        , Ev.onClick (viewKeyEvent k)
         ]
         (el [ centerX, centerY ] (text (viewKeyString k)))
 
 
-viewKeyboardRow : Model -> List Keyboard -> Element Msg
-viewKeyboardRow model keys =
-    row [ spacing 5, centerX ]
-        (List.map (viewMakeButton model) keys)
-
-
-
--- Show pop-up
-
-
-viewEndGame : Model -> Element Msg
-viewEndGame model =
-    el
-        [ centerX
-        , centerY
-        , width fill
-        , height (fillPortion 1)
-        , Font.size 32
-        , bgDarkGray
-        , Font.color colorWhite
-        ]
-        (el [ centerX ]
-            (if isGameEnded model then
-                if isGameWon model then
-                    text "YAY 🎉"
-
-                else
-                    text "Oh noes 🥺"
-
-             else
-                text ""
-            )
-        )
+viewKeyboardRow : Model -> Metrics -> List Keyboard -> Element Msg
+viewKeyboardRow model m keys =
+    row [ spacing m.keyGap, centerX ]
+        (List.map (viewMakeButton model m) keys)
 
 
 
 --- COLORS
--- 808 036
 
 
 colorGray =
@@ -699,24 +860,12 @@ colorBlack =
     rgb255 0 0 0
 
 
-colorGreen =
-    rgb255 128 0 128
-
-
-colorYellow =
-    rgb255 255 223 0
-
-
 colorAkiPurple =
     rgb255 136 0 136
 
 
 colorAkiBlue =
     rgb255 0 51 102
-
-
-fgSpecialKey =
-    colorWhite
 
 
 bgGray =
@@ -731,32 +880,16 @@ bgWhite =
     Background.color colorWhite
 
 
-bgGreen =
+bgExact =
     Background.color colorAkiBlue
 
 
-bgYellow =
+bgPresent =
     Background.color colorAkiPurple
 
 
 bgSpecialKey =
     Background.color colorAkiBlue
-
-
-
--- colors used to debug UI
-
-
-bgYell =
-    Background.color colorWhite
-
-
-bgCyan =
-    Background.color colorWhite
-
-
-bgPink =
-    Background.color colorWhite
 
 
 

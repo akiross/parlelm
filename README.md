@@ -19,14 +19,29 @@ In the end it is actually very simple to just setup elm with the installer.
 
 ## Building
 
-Then serve the `static` folder
+The Elm toolchain comes from the flake (or any `elm` 0.19.1):
 
+```sh
+nix develop          # provides elm, elm-format, elm-test
+elm make src/Main.elm --optimize --output=static/main.js
 ```
-elm make src/Main.elm --output=static/main.js
+
+Then serve the `static` folder, e.g.:
+
+```sh
+(cd static && python3 -m http.server 4242 --bind 127.0.0.1)
 ```
+
+On tallon4 the site runs as the `parlelm` systemd **user** unit and is
+published to mesh clients as <https://4242.ports.at.ale.re>
+(any loopback port is auto-published as `<port>.ports.at.ale.re`; clients
+outside the VPN get caddy's "public" answer instead).
 
 ## tests
 
-using elm-explorations/test and node-test-runner
-- install using `npm install -g elm-test`
-- test using `elm-test src/Word.elm`
+the matching-logic suite lives in `src/Word.elm` (`suite`) and runs with
+[elm-test](https://github.com/elm-explorations/test):
+
+```sh
+nix shell nixpkgs#elmPackages.elm-test nixpkgs#elmPackages.elm --command elm-test src/Word.elm
+```
