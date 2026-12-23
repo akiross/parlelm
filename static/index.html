@@ -331,10 +331,83 @@
       });
       // Share the result: Web Share when available (phones), clipboard
       // otherwise; report the outcome back to Elm on the `shared` port.
-      app.ports.share.subscribe(function (text) {
+      // --- share image rendering -------------------------------------
+      // Elm sends JSON {text, url, subtitle, rows:[{word, v:[verdicts]}]};
+      // draw a Wordle-style PNG card so desktop shares carry the grid,
+      // not just emoji. Falls back to the plain-text ladder for any step
+      // that fails (or for legacy text payloads).
+      var TILE_COLORS = {
+        0: ["#3f3f46", "#eeeeee"], // missing
+        1: ["#e8890c", "#000000"], // present
+        2: ["#0891b2", "#ffffff"], // exact
+      };
+      var drawShareCard = function (data) {
+        var S = 2; // devicePixelRatio-style upscale for crisp text
+        var pad = 24,
+          tile = 56,
+          gap = 10,
+          headH = 56,
+          footH = 40;
+        var rows = (data.rows || []).slice(0, 6);
+        var W = pad * 2 + 5 * tile + 4 * gap;
+        var H = pad + headH + rows.length * (tile + gap) - gap + footH;
+        var c = document.createElement("canvas");
+        c.width = W * S;
+        c.height = H * S;
+        var g = c.getContext("2d");
+        g.scale(S, S);
+        g.fillStyle = "#333333";
+        g.fillRect(0, 0, W, H);
+        g.textBaseline = "top";
+        g.fillStyle = "#eeeeee";
+        g.font = "700 22px system-ui, sans-serif";
+        g.fillText("PARLELM", pad, pad - 2);
+        g.fillStyle = "#d4d4d4";
+        g.font = "400 14px system-ui, sans-serif";
+        g.fillText(data.subtitle || "", pad, pad + 26);
+        var y0 = pad + headH;
+        rows.forEach(function (row, r) {
+          var word = (row.word || "").toUpperCase();
+          var vs = row.v || [];
+          for (var i = 0; i < 5; i++) {
+            var pair = TILE_COLORS[vs[i] === undefined ? 0 : vs[i]];
+            var x = pad + i * (tile + gap);
+            var y = y0 + r * (tile + gap);
+            g.fillStyle = pair[0];
+            g.beginPath();
+            if (g.roundRect) g.roundRect(x, y, tile, tile, 8);
+            else g.rect(x, y, tile, tile);
+            g.fill();
+            g.fillStyle = pair[1];
+            g.font = "700 30px system-ui, sans-serif";
+            g.textBaseline = "middle";
+            var ch = word.charAt(i);
+            g.fillText(ch, x + (tile - g.measureText(ch).width) / 2, y + tile / 2 + 2);
+            g.textBaseline = "top";
+          }
+        });
+        g.fillStyle = "#d4d4d4";
+        g.font = "400 14px system-ui, sans-serif";
+        g.fillText((data.url || "").replace(/^https?:\/\//, ""), pad, H - pad - 14);
+        return c;
+      };
+      var canvasBlob = function (c) {
+        return new Promise(function (resolve, reject) {
+          if (!c.toBlob) return reject(new Error("no toBlob"));
+          c.toBlob(function (b) {
+            b ? resolve(b) : reject(new Error("toBlob null"));
+          }, "image/png");
+        });
+      };
+      app.ports.share.subscribe(function (payload) {
         var finish = function (status) {
           app.ports.shared.send(status);
         };
+        var data = null;
+        try {
+          data = JSON.parse(payload);
+        } catch (e) {}
+        var text = data && data.text ? data.text : payload;
         var legacyCopy = function () {
           var ta = document.createElement("textarea");
           ta.value = text;
@@ -364,21 +437,82 @@
             legacyCopy();
           }
         };
-        if (navigator.share) {
-          navigator
-            .share({ text: text })
-            .then(
-              function () {
-                finish("condiviso");
-              },
-              function (err) {
-                if (err && err.name === "AbortError") finish("annullato");
-                else copy();
-              }
-            );
-        } else {
-          copy();
+        var shareText = function () {
+          if (navigator.share) {
+            navigator
+              .share({ text: text })
+              .then(
+                function () {
+                  finish("condiviso");
+                },
+                function (err) {
+                  if (err && err.name === "AbortError") finish("annullato");
+                  else copy();
+                }
+              );
+          } else {
+            copy();
+          }
+        };
+        if (!data || !data.rows || !data.rows.length) {
+          shareText();
+          return;
         }
+        var canvas;
+        try {
+          canvas = drawShareCard(data);
+          window.__shareCanvas = canvas; // test/debug hook
+        } catch (e) {
+          shareText();
+          return;
+        }
+        canvasBlob(canvas).then(
+          function (blob) {
+            var name = "parlelm-" + new Date().toISOString().slice(0, 10) + ".png";
+            var file = new File([blob], name, { type: "image/png" });
+            if (navigator.canShare && navigator.canShare({ files: [file] })) {
+              navigator
+                .share({ files: [file], title: "Parlelm", text: text })
+                .then(
+                  function () {
+                    finish("condiviso");
+                  },
+                  function (err) {
+                    if (err && err.name === "AbortError") finish("annullato");
+                    else copy();
+                  }
+                );
+              return;
+            }
+            if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+              navigator.clipboard
+                .write([new ClipboardItem({ "image/png": blob })])
+                .then(
+                  function () {
+                    finish("copiato-immagine");
+                  },
+                  function () {
+                    shareText();
+                  }
+                );
+              return;
+            }
+            // No share target and no clipboard image: save the PNG instead.
+            var a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = name;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function () {
+              URL.revokeObjectURL(a.href);
+            }, 4000);
+            finish("immagine-scaricata");
+          },
+          function () {
+            shareText();
+          }
+        );
       });
     </script>
   </body>

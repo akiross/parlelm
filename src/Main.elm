@@ -74,6 +74,7 @@ type alias Model =
     , flip : Bool
     , slide : Int
     , key : Nav.Key
+    , url : Url
     }
 
 
@@ -120,6 +121,7 @@ init viewport url key =
       , flip = False
       , slide = 0
       , key = key
+      , url = url
       }
       -- The deep-linked day can only be resolved once the clock arrives,
       -- since the day number of the path is relative to today.
@@ -170,7 +172,7 @@ update msg model =
             Share ->
                 -- Allowed while the results sheet is open: its Condividi
                 -- button is the main share path on phones.
-                ( { model | notice = Nothing }, share (shareText model) )
+                ( { model | notice = Nothing }, share (sharePayload model) )
 
             ViewportResized width height ->
                 ( { model | viewport = Viewport width height }, Cmd.none )
@@ -267,17 +269,22 @@ update msg model =
                 ( { model | viewport = Viewport width height }, Cmd.none )
 
             UrlChanged url ->
-                -- Fires on back/forward: keep the day in sync with the URL.
+                -- Fires on back/forward and on our own pushUrl: keep the day
+                -- and the stored url in sync (shareText builds links from it).
+                let
+                    withUrl =
+                        { model | url = url }
+                in
                 case offsetFromPath url.path (daysSinceStart model.now) of
                     Just offset ->
                         if offset == model.dayOffset then
-                            ( model, Cmd.none )
+                            ( withUrl, Cmd.none )
 
                         else
-                            ( shiftTo offset model |> (\mm -> { mm | deepLink = Nothing, slide = 0 }), Cmd.none )
+                            ( shiftTo offset withUrl |> (\mm -> { mm | deepLink = Nothing, slide = 0 }), Cmd.none )
 
                     Nothing ->
-                        ( model, Cmd.none )
+                        ( withUrl, Cmd.none )
 
             DayShift delta ->
                 let
@@ -330,7 +337,7 @@ update msg model =
                     ( model, Cmd.none )
 
                 else
-                    ( { model | notice = Nothing }, share (shareText model) )
+                    ( { model | notice = Nothing }, share (sharePayload model) )
 
             Shared status ->
                 ( sharedResult status model, Cmd.none )
@@ -376,6 +383,12 @@ sharedResult status model =
     case status of
         "copiato" ->
             { model | notice = Just "Risultato copiato negli appunti ✓" }
+
+        "copiato-immagine" ->
+            { model | notice = Just "Immagine copiata negli appunti ✓" }
+
+        "immagine-scaricata" ->
+            { model | notice = Just "Immagine salvata sul dispositivo ✓" }
 
         "errore" ->
             { model | notice = Just "Condivisione non riuscita 😕" }
@@ -685,6 +698,27 @@ shiftTo offset model =
 --- RESULT SHARING
 
 
+{-| Absolute link to the puzzle being played: today's is the site root,
+past days keep their permanent `/YYYY-MM-DD` address. `UrlChanged` keeps
+`model.url` in sync, so this reflects where the app is really served from
+(uordel.it, the mesh host, or a dev loopback).
+-}
+dayLink : Model -> String
+dayLink model =
+    let
+        -- 0.19.1 cannot parse a multiline record update whose base is a
+        -- dotted expression (model.url), so bind it first.
+        base =
+            model.url
+    in
+    Url.toString
+        { base
+            | path = pathForOffset model.dayOffset model.now
+            , query = Nothing
+            , fragment = Nothing
+        }
+
+
 shareText : Model -> String
 shareText model =
     let
@@ -711,7 +745,65 @@ shareText model =
                 |> List.map (List.map emojiFor >> String.concat)
                 |> String.join "\n"
     in
-    head ++ "\n\n" ++ grid
+    head ++ "\n\n" ++ grid ++ "\n\n" ++ dayLink model
+
+
+{-| JSON for the share port: the text payload, plus the material the JS
+side needs to draw a share image on desktop (see the share handler in
+index.html). Verdict codes: 2 exact, 1 present, 0 missing.
+-}
+sharePayload : Model -> String
+sharePayload model =
+    Encode.encode 0 <|
+        Encode.object
+            [ ( "text", Encode.string (shareText model) )
+            , ( "url", Encode.string (dayLink model) )
+            , ( "subtitle"
+              , Encode.string <|
+                    "N. "
+                        ++ String.fromInt (daysSinceStart model.timestamp)
+                        ++ (if model.dayOffset < 0 then
+                                " · pratica"
+
+                            else
+                                "")
+                        ++ " · "
+                        ++ (if isGameWon model then
+                                String.fromInt (List.length model.guesses) ++ "/6"
+
+                            else
+                                "✗ " ++ String.fromList model.solution
+                           )
+              )
+            , ( "rows"
+              , Encode.list
+                    (\row ->
+                        Encode.object
+                            [ ( "word"
+                              , Encode.string (String.fromList (List.map tileChar row))
+                              )
+                            , ( "v", Encode.list Encode.int (List.map verdictCode row) )
+                            ]
+                    )
+                    model.guesses
+              )
+            ]
+
+
+verdictCode : MatchedChar -> Int
+verdictCode m =
+    case m of
+        Exact _ ->
+            2
+
+        Present _ ->
+            1
+
+        Missing _ ->
+            0
+
+        Unknown _ ->
+            0
 
 
 emojiFor : MatchedChar -> String

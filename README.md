@@ -22,14 +22,20 @@ goal is to have in production version that can replace this (with changes in the
 - **practice mode**: the ◀ ▶ buttons replay the word of a past day; each day
   has a URL (`/YYYY-MM-DD`, e.g. `/2026-12-22`) so past matches can be shared
   as links and browser back/forward works
-- **result sharing**: after a win or a loss, *Condividi* opens the Web Share
-  sheet on phones (`navigator.share`) or copies the emoji grid to the
-  clipboard on desktop, e.g.:
+- **result sharing**: after a win or a loss, *Condividi* shares the day's
+  **link** (today's root, or the permanent `/YYYY-MM-DD` permalink of a
+  practice day, so past puzzles can be revisited) together with the emoji
+  grid. On phones that goes through the Web Share sheet (`navigator.share`);
+  on desktop the grid is rendered as a **PNG card** (canvas) and shared
+  where Web Share supports files, copied to the clipboard as an image, or
+  saved to disk — falling back to plain text:
 
   ```
   Parlelm N. 1814 (2026-12-22, pratica) 1/6
 
   🟦🟦🟦🟦🟦
+
+  https://uordel.it/2026-12-22
   ```
 
 - **results sheet & statistics**: finishing today's game opens a Wordle-style
