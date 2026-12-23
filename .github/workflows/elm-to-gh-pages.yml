@@ -40,6 +40,13 @@ jobs:
 
       - run: elm make src/Main.elm --optimize --output=static/main.js
 
+      # GitHub Pages has no SPA fallback: without this the /YYYY-MM-DD
+      # practice permalinks shared by the game would 404. Pages serves
+      # 404.html (status aside) for unknown paths and the Elm router
+      # parses the date from it.
+      - name: SPA fallback for GitHub Pages
+        run: cp static/index.html static/404.html
+
       - name: Setup Pages
         uses: actions/configure-pages@v6
 
