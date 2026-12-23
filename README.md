@@ -80,6 +80,22 @@ published to mesh clients as <https://4242.ports.at.ale.re>
 (any loopback port is auto-published as `<port>.ports.at.ale.re`; clients
 outside the VPN get caddy's "public" answer instead).
 
+## Deploy
+
+Two remotes, one history (the GitHub repo is where this project started,
+so pushes there fast-forward):
+
+- `origin` → the forge (`kanbudong/parlelm`): the upstream we work against
+- `deploy` → <https://github.com/akiross/parlelm>: pushing `main` there
+  triggers [`.github/workflows/elm-to-gh-pages.yml`](.github/workflows/elm-to-gh-pages.yml),
+  which builds `static/main.js` with Elm 0.19.1 and publishes `static/` to
+  GitHub Pages at <https://akiross.github.io/parlelm/>
+
+```sh
+git push origin main    # day-to-day work
+git push deploy main    # release: CI builds and deploys to GitHub Pages
+```
+
 ## tests
 
 the matching-logic suite lives in `src/Word.elm` (`suite`) and runs with
